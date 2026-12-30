@@ -4,6 +4,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
 import FriendLibraryPage from './pages/FriendLibraryPage';
 import FriendsPage from './pages/FriendsPage';
+import LoansPage from './pages/LoansPage';
 import LoginPage from './pages/LoginPage';
 import MyLibraryPage from './pages/MyLibraryPage';
 import RegisterPage from './pages/RegisterPage';
@@ -26,6 +27,7 @@ export default function App() {
               path="/friends/:friendId/library"
               element={<FriendLibraryPage />}
             />
+            <Route path="/loans" element={<LoansPage />} />
           </Route>
 
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -24,6 +24,7 @@ enum BorrowRequestStatus {
   PENDING
   APPROVED
   REJECTED
+  RETURN_PENDING
   RETURNED
 }
 

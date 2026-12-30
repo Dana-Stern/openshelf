@@ -2,9 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import BookCard from '../components/BookCard';
 import Navbar from '../components/Navbar';
-import { ApiError, friendsApi } from '../lib/api';
+import { ApiError, borrowsApi, friendsApi } from '../lib/api';
 import type { User } from '../types/auth';
 import type { Book, BookStatus } from '../types/book';
+
+const UNAVAILABLE_LABEL: Record<Exclude<BookStatus, 'AVAILABLE'>, string> = {
+  REQUESTED: 'Requested',
+  BORROWED: 'Currently Borrowed',
+  RETURN_PENDING: 'Return Pending',
+};
 
 export default function FriendLibraryPage() {
   const { friendId } = useParams<{ friendId: string }>();
@@ -13,6 +19,11 @@ export default function FriendLibraryPage() {
   const [books, setBooks] = useState<Book[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [requestingIds, setRequestingIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | BookStatus>('ALL');
 
@@ -43,6 +54,40 @@ export default function FriendLibraryPage() {
   useEffect(() => {
     void loadLibrary();
   }, [loadLibrary]);
+
+  async function handleRequestBorrow(book: Book) {
+    setActionError(null);
+    setActionSuccess(null);
+    setRequestingIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+
+    try {
+      await borrowsApi.requestBorrow(book.id);
+      setBooks((prev) =>
+        prev.map((item) =>
+          item.id === book.id ? { ...item, status: 'REQUESTED' } : item
+        )
+      );
+      setActionSuccess(
+        `Borrow request sent for "${book.title}". Track it in Loans & Requests.`
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setActionError(err.message);
+      } else {
+        setActionError('Could not send borrow request. Please try again.');
+      }
+    } finally {
+      setRequestingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  }
 
   const filteredBooks = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -130,6 +175,34 @@ export default function FriendLibraryPage() {
               </div>
             </div>
 
+            {actionError && (
+              <div
+                role="alert"
+                className="mt-5 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+              >
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="text-xs font-semibold underline hover:text-red-800"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {actionSuccess && (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                <span>{actionSuccess}</span>
+                <Link
+                  to="/loans"
+                  className="text-xs font-semibold underline hover:text-emerald-900"
+                >
+                  View Loans &amp; Requests &rarr;
+                </Link>
+              </div>
+            )}
+
             {/* Search & Filter */}
             {books.length > 0 && (
               <div className="mt-6 flex flex-col gap-3 sm:flex-row">
@@ -189,9 +262,37 @@ export default function FriendLibraryPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {filteredBooks.map((book) => (
-                    <BookCard key={book.id} book={book} />
-                  ))}
+                  {filteredBooks.map((book) => {
+                    const isRequesting = requestingIds.has(book.id);
+                    return (
+                      <BookCard
+                        key={book.id}
+                        book={book}
+                        footer={
+                          book.status === 'AVAILABLE' ? (
+                            <button
+                              type="button"
+                              disabled={isRequesting}
+                              onClick={() => void handleRequestBorrow(book)}
+                              className="w-full rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {isRequesting
+                                ? 'Requesting...'
+                                : 'Request to Borrow'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              className="w-full cursor-not-allowed rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-500"
+                            >
+                              {UNAVAILABLE_LABEL[book.status]}
+                            </button>
+                          )
+                        }
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
