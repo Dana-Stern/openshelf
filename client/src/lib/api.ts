@@ -9,6 +9,7 @@ import type {
   BookSearchResult,
   CreateBookInput,
   RecognizedBook,
+  ShelfRecognizedBook,
 } from '../types/book';
 import type { BorrowRequestItem, BorrowsOverview } from '../types/borrow';
 import type {
@@ -149,10 +150,26 @@ export const booksApi = {
     });
   },
 
+  recognizeShelf(file: File): Promise<{ books: ShelfRecognizedBook[] }> {
+    const formData = new FormData();
+    formData.append('image', file);
+    return apiRequest<{ books: ShelfRecognizedBook[] }>('/books/recognize-shelf', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
   create(data: CreateBookInput): Promise<{ book: Book }> {
     return apiRequest<{ book: Book }>('/books', {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  },
+
+  createBulk(books: CreateBookInput[]): Promise<{ books: Book[] }> {
+    return apiRequest<{ books: Book[] }>('/books/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ books }),
     });
   },
 

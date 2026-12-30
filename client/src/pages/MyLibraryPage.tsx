@@ -74,6 +74,14 @@ export default function MyLibraryPage() {
     setBooks((prev) => [newBook, ...prev]);
   }
 
+  function handleBooksAdded(newBooks: Book[]) {
+    if (!newBooks.length) return;
+    setBooks((prev) => [...newBooks, ...prev]);
+    setActionMessage(
+      t('library.bulkAddedMessage', { count: newBooks.length })
+    );
+  }
+
   function toggleGroupDetails(groupKey: string) {
     setExpandedGroupKeys((prev) => {
       const next = new Set(prev);
@@ -729,6 +737,8 @@ export default function MyLibraryPage() {
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         onBookAdded={handleBookAdded}
+        onBooksAdded={handleBooksAdded}
+        existingBooks={books}
       />
     </div>
   );

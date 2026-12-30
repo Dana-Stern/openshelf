@@ -1,6 +1,15 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { env } from '../config/env';
 import { AppError } from '../utils/errors';
+import {
+  enrichFromHebrewCatalogs,
+  searchHebrewWikipediaCatalog,
+  searchNliCatalog,
+} from './hebrewCatalog.service';
+import {
+  searchLocCatalog,
+  searchSimaniaCatalog,
+} from './simaniaCatalog.service';
 
 interface GoogleBooksIndustryIdentifier {
   type?: string;
@@ -119,8 +128,236 @@ const WIKIDATA_HEADERS = {
   'User-Agent': 'OpenShelf/0.1 (Home Library App)',
 };
 
-// In-memory cache: normalized English author name or OL author key -> Hebrew name (or null)
+// In-memory caches:
+// - hebrewAuthorCache: English author / OL key -> Hebrew name
+// - englishAuthorCache: Hebrew author -> English canonical name (for cross-script Open Library author search)
 const hebrewAuthorCache = new Map<string, string | null>();
+const englishAuthorCache = new Map<string, string | null>();
+let googleBooksRateLimitedUntil = 0;
+
+const HEBREW_NIQQUD_REGEX = /[\u0591-\u05C7]/g;
+
+export function normalizeForComparison(text: string): string {
+  return text
+    .replace(HEBREW_NIQQUD_REGEX, '')
+    .toLowerCase()
+    .replace(/["'׳״`’‘.,:;!?()[\]{}\-–—/\\|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+
+  let prev = new Array<number>(b.length + 1);
+  let curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    [prev, curr] = [curr, prev];
+  }
+
+  return prev[b.length];
+}
+
+export function textSimilarity(rawA: string, rawB: string): number {
+  const a = normalizeForComparison(rawA);
+  const b = normalizeForComparison(rawB);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  // Normalized Levenshtein similarity (catches OCR typos like "המטופת" vs "המטופלת")
+  const maxLen = Math.max(a.length, b.length);
+  const editSim = 1 - levenshteinDistance(a, b) / maxLen;
+
+  // Token-level fuzzy match (catches partial names like "Rowling" vs "J. K. Rowling" or subtitles)
+  const tokensA = a.split(' ').filter((t) => t.length >= 2);
+  const tokensB = b.split(' ').filter((t) => t.length >= 2);
+  let tokenSim = 0;
+
+  if (tokensA.length > 0 && tokensB.length > 0) {
+    const [smaller, larger] =
+      tokensA.length <= tokensB.length
+        ? [tokensA, tokensB]
+        : [tokensB, tokensA];
+
+    let matchedScore = 0;
+    for (const sTok of smaller) {
+      let bestTok = 0;
+      for (const lTok of larger) {
+        if (sTok === lTok) {
+          bestTok = 1;
+          break;
+        }
+        if (lTok.startsWith(sTok) || sTok.startsWith(lTok)) {
+          bestTok = Math.max(bestTok, 0.85);
+        } else {
+          const dist = levenshteinDistance(sTok, lTok);
+          const sim = 1 - dist / Math.max(sTok.length, lTok.length);
+          if (sim >= 0.72) {
+            bestTok = Math.max(bestTok, sim);
+          }
+        }
+      }
+      matchedScore += bestTok;
+    }
+
+    // Weight by how much of the smaller string matched, slightly discounted when lengths differ widely
+    const containment = matchedScore / smaller.length;
+    const lengthRatio = smaller.length / larger.length;
+    tokenSim = containment * (0.75 + 0.25 * lengthRatio);
+  }
+
+  return Math.max(editSim, tokenSim);
+}
+
+async function resolveEnglishAuthorName(hebrewAuthor: string): Promise<string | null> {
+  const trimmed = hebrewAuthor.trim();
+  if (!trimmed || !HEBREW_REGEX.test(trimmed)) return null;
+
+  const cacheKey = trimmed.toLowerCase();
+  if (englishAuthorCache.has(cacheKey)) {
+    return englishAuthorCache.get(cacheKey) ?? null;
+  }
+
+  try {
+    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
+      trimmed
+    )}&language=he&uselang=en&limit=3&format=json`;
+    const searchRes = await fetch(searchUrl, {
+      headers: WIKIDATA_HEADERS,
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!searchRes.ok) return null;
+
+    const data = (await searchRes.json()) as {
+      search?: Array<{ id?: string; label?: string; description?: string }>;
+    };
+    const candidates = data.search ?? [];
+    const best =
+      candidates.find((c) =>
+        /author|writer|novelist|poet|journalist|historian|playwright|screenwriter/i.test(
+          c.description ?? ''
+        )
+      ) ?? candidates[0];
+
+    if (best?.label?.trim() && !HEBREW_REGEX.test(best.label)) {
+      const enLabel = best.label.trim();
+      englishAuthorCache.set(cacheKey, enLabel);
+      return enLabel;
+    }
+
+    if (best?.id) {
+      const entityUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(
+        best.id
+      )}&props=labels&languages=en&format=json`;
+      const entityRes = await fetch(entityUrl, {
+        headers: WIKIDATA_HEADERS,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (entityRes.ok) {
+        const entityData = (await entityRes.json()) as {
+          entities?: Record<string, { labels?: { en?: { value?: string } } }>;
+        };
+        const enLabel = entityData.entities?.[best.id]?.labels?.en?.value?.trim();
+        if (enLabel) {
+          englishAuthorCache.set(cacheKey, enLabel);
+          return enLabel;
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback without caching transient timeout
+  }
+
+  return null;
+}
+
+export interface MatchScore {
+  total: number;
+  titleScore: number;
+  authorScore: number;
+}
+
+export function scoreBookCandidate(params: {
+  candidateTitles: string[];
+  candidateAuthor: string;
+  extractedTitle: string;
+  extractedAuthor: string;
+  alternateAuthor?: string | null;
+  hasCover?: boolean;
+  hasIsbn?: boolean;
+}): MatchScore {
+  const {
+    candidateTitles,
+    candidateAuthor,
+    extractedTitle,
+    extractedAuthor,
+    alternateAuthor,
+    hasCover,
+    hasIsbn,
+  } = params;
+
+  const titleScore = extractedTitle
+    ? Math.max(
+        0,
+        ...candidateTitles
+          .filter(Boolean)
+          .map((ct) => textSimilarity(ct, extractedTitle))
+      )
+    : 0;
+
+  let authorScore = 0;
+  if (extractedAuthor && candidateAuthor) {
+    authorScore = textSimilarity(candidateAuthor, extractedAuthor);
+    if (alternateAuthor) {
+      authorScore = Math.max(
+        authorScore,
+        textSimilarity(candidateAuthor, alternateAuthor)
+      );
+    }
+  }
+
+  let total = 0;
+  if (extractedTitle && extractedAuthor) {
+    total = titleScore * 0.65 + authorScore * 0.35;
+  } else if (extractedTitle) {
+    total = titleScore;
+  } else if (extractedAuthor) {
+    total = authorScore;
+  }
+
+  // Tiny tie-breaker for richer metadata (never overrides a better text match)
+  if (hasCover) total += 0.03;
+  if (hasIsbn) total += 0.02;
+
+  return { total, titleScore, authorScore };
+}
+
+export function isAcceptableMatch(
+  score: MatchScore,
+  hasTitle: boolean,
+  hasAuthor: boolean
+): boolean {
+  if (hasTitle && hasAuthor) {
+    // Strong title match alone, OR strong author match + recognizable title (handles OCR typos in title)
+    if (score.titleScore >= 0.72) return true;
+    if (score.titleScore >= 0.45 && score.authorScore >= 0.45) return true;
+    if (score.authorScore >= 0.7 && score.titleScore >= 0.35) return true;
+    return false;
+  }
+  if (hasTitle) return score.titleScore >= 0.55;
+  if (hasAuthor) return score.authorScore >= 0.6;
+  return false;
+}
 
 function detectQueryLanguage(query: string): QueryLanguageInfo | null {
   if (HEBREW_REGEX.test(query)) {
@@ -583,6 +820,10 @@ async function queryGoogleBooks(
   maxResults = 5,
   langRestrict?: string
 ): Promise<GoogleBooksVolumeInfo[]> {
+  if (!env.googleBooksApiKey && Date.now() < googleBooksRateLimitedUntil) {
+    throw new Error('Google Books API temporarily skipped after HTTP 429');
+  }
+
   const queryParts = [
     `q=${encodeURIComponent(query)}`,
     `maxResults=${encodeURIComponent(String(maxResults))}`,
@@ -598,10 +839,14 @@ async function queryGoogleBooks(
   }
 
   const response = await fetch(
-    `https://www.googleapis.com/books/v1/volumes?${queryParts.join('&')}`
+    `https://www.googleapis.com/books/v1/volumes?${queryParts.join('&')}`,
+    { signal: AbortSignal.timeout(5000) }
   );
 
   if (!response.ok) {
+    if (response.status === 429) {
+      googleBooksRateLimitedUntil = Date.now() + 60_000;
+    }
     throw new Error(`Google Books API returned HTTP ${response.status}`);
   }
 
@@ -611,58 +856,56 @@ async function queryGoogleBooks(
     .filter((info): info is GoogleBooksVolumeInfo => Boolean(info));
 }
 
-function pickBestVolume(volumes: GoogleBooksVolumeInfo[]): GoogleBooksVolumeInfo | null {
-  if (!volumes.length) return null;
-
-  let best = volumes[0];
-  let bestScore = -1;
-
-  for (const volume of volumes) {
-    let score = 0;
-    if (volume.imageLinks?.thumbnail || volume.imageLinks?.smallThumbnail) score += 3;
-    if (pickIsbn(volume.industryIdentifiers)) score += 2;
-    if (volume.description) score += 2;
-    if (volume.categories?.length) score += 1;
-    if (volume.authors?.length) score += 1;
-
-    if (score > bestScore) {
-      best = volume;
-      bestScore = score;
-    }
-  }
-
-  return best;
-}
-
 async function searchOpenLibrary(
   query: string,
   limit = 8,
   langInfo: QueryLanguageInfo | null = null
 ): Promise<BookMetadata[]> {
-  const params = new URLSearchParams({
-    q: query,
-    limit: String(limit),
-    fields:
-      'key,title,author_name,author_key,isbn,cover_i,subject,first_sentence,editions,editions.title,editions.language,editions.cover_i,editions.isbn',
-  });
+  const baseFields =
+    'key,title,author_name,author_key,isbn,cover_i,subject,first_sentence';
+  const editionFields =
+    ',editions,editions.title,editions.language,editions.cover_i,editions.isbn';
 
+  const fetchDocs = async (includeEditions: boolean): Promise<OpenLibraryDoc[]> => {
+    const params = new URLSearchParams({
+      q: query,
+      limit: String(limit),
+      fields: includeEditions ? baseFields + editionFields : baseFields,
+    });
+
+    if (langInfo) {
+      params.set('lang', langInfo.openLibraryLang);
+    }
+
+    const response = await fetch(
+      `https://openlibrary.org/search.json?${params.toString()}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+
+    if (!response.ok) {
+      throw new Error(`Open Library API returned HTTP ${response.status}`);
+    }
+
+    const data = (await response.json()) as OpenLibrarySearchResponse;
+    return data.docs ?? [];
+  };
+
+  let docs: OpenLibraryDoc[];
   if (langInfo) {
-    params.set('lang', langInfo.openLibraryLang);
+    try {
+      docs = await fetchDocs(true);
+    } catch {
+      // Retry quickly without heavy nested editions if timed out
+      docs = await fetchDocs(false);
+    }
+  } else {
+    docs = await fetchDocs(false);
   }
 
-  const response = await fetch(
-    `https://openlibrary.org/search.json?${params.toString()}`
-  );
-
-  if (!response.ok) {
-    throw new Error(`Open Library API returned HTTP ${response.status}`);
-  }
-
-  const data = (await response.json()) as OpenLibrarySearchResponse;
   const items: Array<{ book: BookMetadata; authorKeys?: string[] }> = [];
   const usedEditionTitles = new Set<string>();
 
-  for (const doc of data.docs ?? []) {
+  for (const doc of docs) {
     const baseTitle = doc.title?.trim();
     if (!baseTitle) continue;
 
@@ -710,34 +953,189 @@ async function searchOpenLibrary(
   return localizeAuthorsForHebrewBooks(items);
 }
 
+export interface EnrichOptions {
+  fast?: boolean;
+}
+
 async function enrichFromOpenLibrary(
   extractedTitle: string,
-  extractedAuthor: string
+  extractedAuthor: string,
+  options: EnrichOptions = {}
 ): Promise<EnrichedBookMetadata | null> {
   const langInfo = detectQueryLanguage(`${extractedTitle} ${extractedAuthor}`);
-  const params = new URLSearchParams({
-    limit: '5',
-    fields:
-      'key,title,author_name,author_key,isbn,cover_i,subject,first_sentence,editions,editions.title,editions.language,editions.cover_i,editions.isbn',
-  });
+  const hasHebrewTitle = HEBREW_REGEX.test(extractedTitle);
+  const hasHebrewAuthor = HEBREW_REGEX.test(extractedAuthor);
 
-  if (extractedTitle) params.set('title', extractedTitle);
-  if (extractedAuthor) params.set('author', extractedAuthor);
-  if (langInfo) params.set('lang', langInfo.openLibraryLang);
+  const baseFields =
+    'key,title,author_name,author_key,isbn,cover_i,subject,first_sentence';
+  const editionFields =
+    ',editions,editions.title,editions.language,editions.cover_i,editions.isbn';
 
-  const response = await fetch(
-    `https://openlibrary.org/search.json?${params.toString()}`
-  );
-  if (!response.ok) return null;
+  const englishAuthor = hasHebrewAuthor
+    ? await resolveEnglishAuthorName(extractedAuthor)
+    : null;
 
-  const data = (await response.json()) as OpenLibrarySearchResponse;
-  const docs = data.docs ?? [];
-  if (!docs.length) return null;
+  const fetchOpenLibraryDocs = async (
+    queryParams: Record<string, string>,
+    includeEditions: boolean
+  ): Promise<OpenLibraryDoc[]> => {
+    const runFetch = async (withEditions: boolean): Promise<OpenLibraryDoc[]> => {
+      const params = new URLSearchParams({
+        ...queryParams,
+        fields: withEditions ? baseFields + editionFields : baseFields,
+      });
+      if (langInfo) params.set('lang', langInfo.openLibraryLang);
 
-  const best =
-    docs.find((doc) => doc.cover_i && doc.isbn?.length) ??
-    docs.find((doc) => doc.cover_i) ??
-    docs[0];
+      const response = await fetch(
+        `https://openlibrary.org/search.json?${params.toString()}`,
+        { signal: AbortSignal.timeout(12000) }
+      );
+      if (!response.ok) return [];
+      const data = (await response.json()) as OpenLibrarySearchResponse;
+      return data.docs ?? [];
+    };
+
+    try {
+      return await runFetch(includeEditions);
+    } catch {
+      if (includeEditions) {
+        try {
+          return await runFetch(false);
+        } catch {
+          return [];
+        }
+      }
+      return [];
+    }
+  };
+
+  const evaluateDocs = (docs: OpenLibraryDoc[]) => {
+    let bestDoc: OpenLibraryDoc | null = null;
+    let bestScore: MatchScore = { total: -1, titleScore: 0, authorScore: 0 };
+
+    for (const doc of docs) {
+      const candidateTitles = [
+        doc.title ?? '',
+        ...(doc.editions?.docs?.map((ed) => ed.title ?? '') ?? []),
+      ].filter(Boolean);
+      const candidateAuthor = doc.author_name?.join(', ') ?? '';
+
+      const score = scoreBookCandidate({
+        candidateTitles,
+        candidateAuthor,
+        extractedTitle,
+        extractedAuthor,
+        alternateAuthor: englishAuthor,
+        hasCover: Boolean(
+          doc.cover_i || doc.editions?.docs?.some((ed) => Boolean(ed.cover_i))
+        ),
+        hasIsbn: Boolean(
+          doc.isbn?.length ||
+            doc.editions?.docs?.some((ed) => Boolean(ed.isbn?.length))
+        ),
+      });
+
+      if (score.total > bestScore.total) {
+        bestScore = score;
+        bestDoc = doc;
+      }
+    }
+
+    return { bestDoc, bestScore };
+  };
+
+  const candidatePool: OpenLibraryDoc[] = [];
+  const seenKeys = new Set<string>();
+  const addToPool = (docs: OpenLibraryDoc[]) => {
+    for (const doc of docs) {
+      const k = doc.key ?? `${doc.title}|${doc.author_name?.join(',')}`;
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        candidatePool.push(doc);
+      }
+    }
+  };
+
+  // Phase 1: Search by TITLE only, then compare against extracted author
+  if (extractedTitle) {
+    const titleDocs = await fetchOpenLibraryDocs(
+      { q: extractedTitle, limit: '8' },
+      Boolean(langInfo)
+    );
+    addToPool(titleDocs);
+  }
+
+  let { bestDoc, bestScore } = evaluateDocs(candidatePool);
+  const isStrongTitleMatch =
+    bestDoc !== null &&
+    bestScore.titleScore >= 0.72 &&
+    (!extractedAuthor || bestScore.authorScore >= 0.45);
+
+  // Phase 2: If title search missed or scored weakly (e.g. OCR typo in title),
+  // search by AUTHOR only and fuzzy-compare each of that author's books against the extracted title
+  if (!isStrongTitleMatch && extractedAuthor) {
+    const authorQuery = englishAuthor || extractedAuthor;
+    let authorDocs: OpenLibraryDoc[] = [];
+
+    if (langInfo) {
+      // Filter Open Library by the book's language so translated editions (e.g. Hebrew)
+      // aren't crowded out by English/German/Spanish works by the same author.
+      authorDocs = await fetchOpenLibraryDocs(
+        {
+          q: `author:"${authorQuery.replace(/"/g, '')}" language:${langInfo.editionLang}`,
+          limit: '20',
+        },
+        true
+      );
+    }
+
+    if (authorDocs.length === 0) {
+      authorDocs = await fetchOpenLibraryDocs(
+        { author: authorQuery, limit: '15' },
+        Boolean(langInfo)
+      );
+    }
+
+    addToPool(authorDocs);
+
+    // Re-evaluate combined pool after adding the author's catalog
+    ({ bestDoc, bestScore } = evaluateDocs(candidatePool));
+  }
+
+  // Phase 3: Combined fallback if still no strong match and both fields exist
+  if (
+    (!bestDoc ||
+      !isAcceptableMatch(
+        bestScore,
+        Boolean(extractedTitle),
+        Boolean(extractedAuthor)
+      )) &&
+    extractedTitle &&
+    extractedAuthor
+  ) {
+    const combinedQuery = englishAuthor
+      ? `${extractedTitle} ${englishAuthor}`
+      : `${extractedTitle} ${extractedAuthor}`;
+    const combinedDocs = await fetchOpenLibraryDocs(
+      { q: combinedQuery, limit: '8' },
+      Boolean(langInfo)
+    );
+    addToPool(combinedDocs);
+    ({ bestDoc, bestScore } = evaluateDocs(candidatePool));
+  }
+
+  if (
+    !bestDoc ||
+    !isAcceptableMatch(
+      bestScore,
+      Boolean(extractedTitle),
+      Boolean(extractedAuthor)
+    )
+  ) {
+    return null;
+  }
+
+  const best = bestDoc;
 
   const matchingEdition = langInfo
     ? best.editions?.docs?.find((ed) =>
@@ -759,9 +1157,11 @@ async function enrichFromOpenLibrary(
   );
   let genre: string | null = pickBestOpenLibraryGenre(best.subject);
 
-  if (best.key) {
+  if (best.key && !options.fast) {
     try {
-      const workRes = await fetch(`https://openlibrary.org${best.key}.json`);
+      const workRes = await fetch(`https://openlibrary.org${best.key}.json`, {
+        signal: AbortSignal.timeout(4000),
+      });
       if (workRes.ok) {
         const work = (await workRes.json()) as OpenLibraryWorkResponse;
         let workDescription: string | null = null;
@@ -786,12 +1186,22 @@ async function enrichFromOpenLibrary(
     }
   }
 
+  // Prefer a clean Hebrew catalog title (fixes OCR typos like "המטופת" -> "המטופלת"),
+  // otherwise keep Gemini's Hebrew title rather than replacing with an English work title.
+  const catalogHebrewTitle =
+    (matchingEdition?.title && HEBREW_REGEX.test(matchingEdition.title)
+      ? matchingEdition.title.trim()
+      : null) ||
+    (best.title && HEBREW_REGEX.test(best.title) ? best.title.trim() : null);
+
+  const resolvedTitle = hasHebrewTitle
+    ? catalogHebrewTitle || extractedTitle
+    : matchingEdition?.title?.trim() || best.title?.trim() || extractedTitle;
+
+  const catalogAuthor = best.author_name?.join(', ').trim() || '';
   const baseBook: BookMetadata = {
-    title: matchingEdition?.title?.trim() || best.title?.trim() || extractedTitle,
-    author:
-      (HEBREW_REGEX.test(extractedAuthor) ? extractedAuthor : null) ||
-      best.author_name?.join(', ').trim() ||
-      extractedAuthor,
+    title: resolvedTitle,
+    author: catalogAuthor || extractedAuthor,
     isbn,
     coverUrl,
     genre,
@@ -802,10 +1212,74 @@ async function enrichFromOpenLibrary(
     { book: baseBook, authorKeys: best.author_key },
   ]);
 
+  // If localization resolved a canonical Hebrew author name (which also fixes OCR typos in author),
+  // keep it; otherwise preserve the user's Hebrew extracted author rather than downgrading to English.
+  const finalAuthor =
+    hasHebrewAuthor && !HEBREW_REGEX.test(localized.author)
+      ? extractedAuthor
+      : localized.author;
+
   return {
     ...localized,
+    author: finalAuthor,
     enriched: true,
   };
+}
+
+function mergeAndRankHebrewResults(
+  query: string,
+  lists: BookMetadata[][],
+  limit: number
+): BookMetadata[] {
+  const byTitleKey = new Map<string, BookMetadata>();
+
+  for (const list of lists) {
+    for (const item of list) {
+      const key = normalizeForComparison(item.title);
+      if (!key) continue;
+
+      const existing = byTitleKey.get(key);
+      if (!existing) {
+        byTitleKey.set(key, item);
+      } else {
+        // Merge complementary fields (e.g. Wikipedia cover/description + Open Library ISBN)
+        byTitleKey.set(key, {
+          title:
+            HEBREW_REGEX.test(existing.title) || !HEBREW_REGEX.test(item.title)
+              ? existing.title
+              : item.title,
+          author:
+            existing.author !== 'Unknown Author' && HEBREW_REGEX.test(existing.author)
+              ? existing.author
+              : item.author !== 'Unknown Author'
+              ? item.author
+              : existing.author,
+          isbn: existing.isbn || item.isbn,
+          coverUrl: existing.coverUrl || item.coverUrl,
+          genre: existing.genre || item.genre,
+          description: existing.description || item.description,
+        });
+      }
+    }
+  }
+
+  return Array.from(byTitleKey.values())
+    .map((book) => {
+      const titleSim = textSimilarity(book.title, query);
+      const authorSim =
+        book.author !== 'Unknown Author'
+          ? textSimilarity(book.author, query) * 0.9
+          : 0;
+      let rank = Math.max(titleSim, authorSim);
+      if (HEBREW_REGEX.test(book.title)) rank += 0.08;
+      if (book.coverUrl) rank += 0.05;
+      if (book.description) rank += 0.03;
+      if (book.isbn) rank += 0.02;
+      return { book, rank };
+    })
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, limit)
+    .map((entry) => entry.book);
 }
 
 export async function searchBooks(
@@ -826,6 +1300,9 @@ export async function searchBooks(
   const googleQuery = isIsbn ? `isbn:${normalizedIsbn}` : query;
   const langInfo = isIsbn ? null : detectQueryLanguage(query);
 
+  let googleResults: BookMetadata[] = [];
+  let googleSucceeded = false;
+
   try {
     let volumes = await queryGoogleBooks(
       googleQuery,
@@ -840,19 +1317,77 @@ export async function searchBooks(
       .filter((item): item is BookMetadata => Boolean(item))
       .slice(0, limit);
 
-    return localizeAuthorsForHebrewBooks(mapped.map((book) => ({ book })));
+    googleResults = await localizeAuthorsForHebrewBooks(
+      mapped.map((book) => ({ book }))
+    );
+    googleSucceeded = true;
+
+    // For non-Hebrew queries or full Hebrew Google Books results, return immediately
+    if (langInfo?.script !== 'hebrew' || googleResults.length >= limit) {
+      return googleResults;
+    }
   } catch (err) {
-    console.warn('Google Books search failed; trying Open Library fallback:', err);
+    console.warn('Google Books search failed; trying fallback catalogs:', err);
+  }
+
+  // For Hebrew queries, combine Simania (1M+ Hebrew books) + Hebrew Wikipedia/Wikidata + Open Library + Library of Congress + optional NLI in parallel
+  if (langInfo?.script === 'hebrew') {
+    const [simaniaRes, wikiRes, locRes, nliRes, olRes] =
+      await Promise.allSettled([
+        searchSimaniaCatalog(query, limit),
+        searchHebrewWikipediaCatalog(query, limit),
+        searchLocCatalog(query, limit),
+        searchNliCatalog(query, limit),
+        searchOpenLibrary(query, limit, langInfo),
+      ]);
+
+    const simaniaBooks =
+      simaniaRes.status === 'fulfilled' ? simaniaRes.value : [];
+    const wikiBooks = wikiRes.status === 'fulfilled' ? wikiRes.value : [];
+    const locBooks = locRes.status === 'fulfilled' ? locRes.value : [];
+    const nliBooks = nliRes.status === 'fulfilled' ? nliRes.value : [];
+    const olBooks = olRes.status === 'fulfilled' ? olRes.value : [];
+
+    const anyCatalogWorked =
+      googleSucceeded ||
+      simaniaRes.status === 'fulfilled' ||
+      wikiRes.status === 'fulfilled' ||
+      locRes.status === 'fulfilled' ||
+      nliRes.status === 'fulfilled' ||
+      olRes.status === 'fulfilled';
+
+    if (!anyCatalogWorked) {
+      throw new AppError(
+        502,
+        'Book search service is temporarily unavailable. Please try again in a moment.'
+      );
+    }
+
+    return mergeAndRankHebrewResults(
+      query,
+      [googleResults, simaniaBooks, wikiBooks, nliBooks, olBooks, locBooks],
+      limit
+    );
   }
 
   try {
-    return await searchOpenLibrary(
+    const olBooks = await searchOpenLibrary(
       isIsbn ? normalizedIsbn : query,
       limit,
       langInfo
     );
+    if (olBooks.length > 0) return olBooks;
+
+    // Fallback to Library of Congress SRU if Open Library had no results
+    return await searchLocCatalog(isIsbn ? normalizedIsbn : query, limit);
   } catch (err) {
     console.error('Open Library search fallback also failed:', err);
+    const locFallback = await searchLocCatalog(
+      isIsbn ? normalizedIsbn : query,
+      limit
+    );
+    if (locFallback.length > 0) return locFallback;
+
     throw new AppError(
       502,
       'Book search service is temporarily unavailable. Please try again in a moment.'
@@ -862,7 +1397,8 @@ export async function searchBooks(
 
 export async function enrichBookFromGoogleBooks(
   extractedTitle: string,
-  extractedAuthor: string
+  extractedAuthor: string,
+  options: EnrichOptions = {}
 ): Promise<EnrichedBookMetadata> {
   const fallback: EnrichedBookMetadata = {
     title: extractedTitle,
@@ -876,21 +1412,94 @@ export async function enrichBookFromGoogleBooks(
 
   const langInfo = detectQueryLanguage(`${extractedTitle} ${extractedAuthor}`);
   const queries: string[] = [];
-  if (extractedTitle && extractedAuthor) {
-    queries.push(`intitle:${extractedTitle} inauthor:${extractedAuthor}`);
-    queries.push(`${extractedTitle} ${extractedAuthor}`);
-  } else if (extractedTitle) {
+  if (extractedTitle) {
     queries.push(`intitle:${extractedTitle}`);
-    queries.push(extractedTitle);
-  } else if (extractedAuthor) {
+  }
+  if (extractedAuthor) {
     queries.push(`inauthor:${extractedAuthor}`);
+  }
+  if (extractedTitle && extractedAuthor) {
+    queries.push(`${extractedTitle} ${extractedAuthor}`);
   }
 
   try {
+    const googleCandidates: GoogleBooksVolumeInfo[] = [];
     for (const query of queries) {
-      const volumes = await queryGoogleBooks(query, 5, langInfo?.googleLang);
-      const match = pickBestVolume(volumes);
-      if (match) {
+      const volumes = await queryGoogleBooks(query, 6, langInfo?.googleLang);
+      googleCandidates.push(...volumes);
+      const bestSoFar = googleCandidates
+        .map((v) => ({
+          v,
+          score: scoreBookCandidate({
+            candidateTitles: [v.title ?? ''],
+            candidateAuthor: v.authors?.join(', ') ?? '',
+            extractedTitle,
+            extractedAuthor,
+            hasCover: Boolean(
+              v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail
+            ),
+            hasIsbn: Boolean(pickIsbn(v.industryIdentifiers)),
+          }),
+        }))
+        .sort((a, b) => b.score.total - a.score.total)[0];
+
+      if (
+        bestSoFar &&
+        bestSoFar.score.titleScore >= 0.72 &&
+        (!extractedAuthor || bestSoFar.score.authorScore >= 0.45)
+      ) {
+        const match = bestSoFar.v;
+        const baseBook: BookMetadata = {
+          title: match.title?.trim() || extractedTitle,
+          author:
+            (HEBREW_REGEX.test(extractedAuthor) ? extractedAuthor : null) ||
+            match.authors?.join(', ').trim() ||
+            extractedAuthor,
+          isbn: pickIsbn(match.industryIdentifiers),
+          coverUrl: normalizeCoverUrl(
+            match.imageLinks?.thumbnail ?? match.imageLinks?.smallThumbnail
+          ),
+          genre: match.categories?.[0]?.trim() || null,
+          description: match.description?.trim() || null,
+        };
+
+        const [localized] = await localizeAuthorsForHebrewBooks([
+          { book: baseBook },
+        ]);
+
+        return {
+          ...localized,
+          enriched: true,
+        };
+      }
+    }
+
+    if (googleCandidates.length > 0) {
+      const bestGoogle = googleCandidates
+        .map((v) => ({
+          v,
+          score: scoreBookCandidate({
+            candidateTitles: [v.title ?? ''],
+            candidateAuthor: v.authors?.join(', ') ?? '',
+            extractedTitle,
+            extractedAuthor,
+            hasCover: Boolean(
+              v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail
+            ),
+            hasIsbn: Boolean(pickIsbn(v.industryIdentifiers)),
+          }),
+        }))
+        .sort((a, b) => b.score.total - a.score.total)[0];
+
+      if (
+        bestGoogle &&
+        isAcceptableMatch(
+          bestGoogle.score,
+          Boolean(extractedTitle),
+          Boolean(extractedAuthor)
+        )
+      ) {
+        const match = bestGoogle.v;
         const baseBook: BookMetadata = {
           title: match.title?.trim() || extractedTitle,
           author:
@@ -919,16 +1528,64 @@ export async function enrichBookFromGoogleBooks(
     console.warn('Google Books enrichment failed; trying Open Library fallback:', err);
   }
 
+  let openLibraryMatch: EnrichedBookMetadata | null = null;
   try {
-    const openLibraryMatch = await enrichFromOpenLibrary(
+    openLibraryMatch = await enrichFromOpenLibrary(
       extractedTitle,
-      extractedAuthor
+      extractedAuthor,
+      options
     );
-    if (openLibraryMatch) {
-      return openLibraryMatch;
-    }
   } catch (err) {
-    console.warn('Open Library fallback failed; returning Vision result:', err);
+    console.warn('Open Library fallback failed:', err);
+  }
+
+  const isHebrewBook =
+    HEBREW_REGEX.test(extractedTitle) || HEBREW_REGEX.test(extractedAuthor);
+
+  // For Hebrew books, fall back to Hebrew Wikipedia/Wikidata (+ NLI if configured) when
+  // Open Library misses, or fill in missing cover/description/genre when Open Library is sparse.
+  if (
+    isHebrewBook &&
+    (!openLibraryMatch ||
+      !openLibraryMatch.coverUrl ||
+      (!options.fast && !openLibraryMatch.description))
+  ) {
+    try {
+      const hebrewMatch = await enrichFromHebrewCatalogs({
+        extractedTitle,
+        extractedAuthor,
+        scoreBookCandidate,
+        isAcceptableMatch,
+      });
+
+      if (hebrewMatch) {
+        if (!openLibraryMatch) {
+          return hebrewMatch;
+        }
+        return {
+          ...openLibraryMatch,
+          title: HEBREW_REGEX.test(openLibraryMatch.title)
+            ? openLibraryMatch.title
+            : hebrewMatch.title,
+          author:
+            HEBREW_REGEX.test(openLibraryMatch.author) &&
+            openLibraryMatch.author !== 'Unknown Author'
+              ? openLibraryMatch.author
+              : hebrewMatch.author,
+          isbn: openLibraryMatch.isbn || hebrewMatch.isbn,
+          coverUrl: openLibraryMatch.coverUrl || hebrewMatch.coverUrl,
+          genre: openLibraryMatch.genre || hebrewMatch.genre,
+          description: openLibraryMatch.description || hebrewMatch.description,
+          enriched: true,
+        };
+      }
+    } catch (err) {
+      console.warn('Hebrew catalog enrichment failed:', err);
+    }
+  }
+
+  if (openLibraryMatch) {
+    return openLibraryMatch;
   }
 
   return fallback;

@@ -1,9 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
 import {
   createBook,
+  createBooksBulk,
   deleteBook,
   getMyBooks,
   recognizeBookFromCover,
+  recognizeBooksFromShelf,
   searchCatalogBooks,
 } from '../services/book.service';
 import { AppError } from '../utils/errors';
@@ -20,6 +22,23 @@ export async function recognizeBook(
 
     const book = await recognizeBookFromCover(req.file);
     res.status(200).json({ book });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function recognizeShelf(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.file) {
+      throw new AppError(400, 'Please upload a bookshelf image');
+    }
+
+    const books = await recognizeBooksFromShelf(req.file);
+    res.status(200).json({ books });
   } catch (err) {
     next(err);
   }
@@ -51,6 +70,24 @@ export async function create(
 
     const book = await createBook(req.user.id, req.body ?? {});
     res.status(201).json({ book });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function createBulk(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError(401, 'Authentication required');
+    }
+
+    const body = (req.body ?? {}) as { books?: unknown };
+    const books = await createBooksBulk(req.user.id, body.books);
+    res.status(201).json({ books });
   } catch (err) {
     next(err);
   }

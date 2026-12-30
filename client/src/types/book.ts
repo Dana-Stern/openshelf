@@ -34,6 +34,14 @@ export interface RecognizedBook extends BookSearchResult {
   };
 }
 
+export type DetectionConfidence = 'high' | 'medium' | 'low';
+
+export interface ShelfRecognizedBook extends BookSearchResult {
+  tempId: string;
+  confidence: DetectionConfidence;
+  matched: boolean;
+}
+
 export interface CreateBookInput {
   title: string;
   author: string;

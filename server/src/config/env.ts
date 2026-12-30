@@ -21,4 +21,5 @@ export const env = {
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
   geminiModel: process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
   googleBooksApiKey: process.env.GOOGLE_BOOKS_API_KEY ?? '',
+  nliApiKey: process.env.NLI_API_KEY ?? '',
 };
