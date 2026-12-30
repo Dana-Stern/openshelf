@@ -1,13 +1,22 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Book } from '../types/book';
 import StatusBadge from './StatusBadge';
 
 interface BookCardProps {
   book: Book;
   onDelete?: (bookId: string) => Promise<void>;
+  badge?: ReactNode;
+  secondaryBadge?: ReactNode;
+  footer?: ReactNode;
 }
 
-export default function BookCard({ book, onDelete }: BookCardProps) {
+export default function BookCard({
+  book,
+  onDelete,
+  badge,
+  secondaryBadge,
+  footer,
+}: BookCardProps) {
   const [imageError, setImageError] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -49,9 +58,17 @@ export default function BookCard({ book, onDelete }: BookCardProps) {
           </div>
         )}
 
+        {secondaryBadge && (
+          <div className="absolute left-3 top-3 max-w-[60%]">
+            <div className="rounded-full bg-white/95 p-0.5 shadow-sm backdrop-blur">
+              {secondaryBadge}
+            </div>
+          </div>
+        )}
+
         <div className="absolute right-3 top-3">
           <div className="rounded-full bg-white/95 p-0.5 shadow-sm backdrop-blur">
-            <StatusBadge status={book.status} />
+            {badge ?? <StatusBadge status={book.status} />}
           </div>
         </div>
       </div>
@@ -87,42 +104,48 @@ export default function BookCard({ book, onDelete }: BookCardProps) {
           </p>
         )}
 
-        {onDelete && (
-          <div className="mt-auto pt-4">
-            {confirmingDelete ? (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2">
-                <span className="text-xs font-medium text-red-700">
-                  Remove book?
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => setConfirmingDelete(false)}
-                    className="rounded-md bg-white px-2 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={handleConfirmDelete}
-                    className="rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                  >
-                    {isDeleting ? 'Removing...' : 'Remove'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center justify-end border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setConfirmingDelete(true)}
-                  className="text-xs font-medium text-slate-400 transition hover:text-red-600"
-                >
-                  Remove from shelf
-                </button>
-              </div>
+        {(footer || onDelete) && (
+          <div className="mt-auto space-y-3 pt-4">
+            {footer}
+
+            {onDelete && (
+              <>
+                {confirmingDelete ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2">
+                    <span className="text-xs font-medium text-red-700">
+                      Remove book?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => setConfirmingDelete(false)}
+                        className="rounded-md bg-white px-2 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={handleConfirmDelete}
+                        className="rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {isDeleting ? 'Removing...' : 'Remove'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-end border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(true)}
+                      className="text-xs font-medium text-slate-400 transition hover:text-red-600"
+                    >
+                      Remove from shelf
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

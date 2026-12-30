@@ -10,6 +10,7 @@ import type {
   CreateBookInput,
   RecognizedBook,
 } from '../types/book';
+import type { BorrowRequestItem, BorrowsOverview } from '../types/borrow';
 import type {
   FriendLibraryResponse,
   FriendshipRecord,
@@ -207,6 +208,51 @@ export const friendsApi = {
     return apiRequest<FriendLibraryResponse>(
       `/friends/${encodeURIComponent(friendId)}/books`,
       { method: 'GET' }
+    );
+  },
+};
+
+export const borrowsApi = {
+  getAll(): Promise<BorrowsOverview> {
+    return apiRequest<BorrowsOverview>('/borrows', { method: 'GET' });
+  },
+
+  requestBorrow(bookId: string): Promise<{ borrowRequest: BorrowRequestItem }> {
+    return apiRequest<{ borrowRequest: BorrowRequestItem }>('/borrows/request', {
+      method: 'POST',
+      body: JSON.stringify({ bookId }),
+    });
+  },
+
+  approve(requestId: string): Promise<{ borrowRequest: BorrowRequestItem }> {
+    return apiRequest<{ borrowRequest: BorrowRequestItem }>(
+      `/borrows/${encodeURIComponent(requestId)}/approve`,
+      { method: 'PATCH' }
+    );
+  },
+
+  reject(requestId: string): Promise<{ borrowRequest: BorrowRequestItem }> {
+    return apiRequest<{ borrowRequest: BorrowRequestItem }>(
+      `/borrows/${encodeURIComponent(requestId)}/reject`,
+      { method: 'PATCH' }
+    );
+  },
+
+  requestReturn(
+    requestId: string
+  ): Promise<{ borrowRequest: BorrowRequestItem; book: Book }> {
+    return apiRequest<{ borrowRequest: BorrowRequestItem; book: Book }>(
+      `/borrows/${encodeURIComponent(requestId)}/request-return`,
+      { method: 'PATCH' }
+    );
+  },
+
+  markReturned(
+    requestId: string
+  ): Promise<{ borrowRequest: BorrowRequestItem; book: Book }> {
+    return apiRequest<{ borrowRequest: BorrowRequestItem; book: Book }>(
+      `/borrows/${encodeURIComponent(requestId)}/return`,
+      { method: 'PATCH' }
     );
   },
 };
