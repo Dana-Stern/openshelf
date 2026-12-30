@@ -1,0 +1,93 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum BookStatus {
+  AVAILABLE
+  REQUESTED
+  BORROWED
+  RETURN_PENDING
+}
+
+enum FriendshipStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum BorrowRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  RETURNED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime @default(now())
+
+  books                  Book[]
+  sentFriendships        Friendship[]    @relation("FriendshipRequester")
+  receivedFriendships    Friendship[]    @relation("FriendshipAddressee")
+  borrowRequestsMade     BorrowRequest[] @relation("BorrowRequestBorrower")
+  borrowRequestsReceived BorrowRequest[] @relation("BorrowRequestOwner")
+}
+
+model Book {
+  id          String     @id @default(uuid())
+  ownerId     String
+  title       String
+  author      String
+  isbn        String?
+  coverUrl    String?
+  genre       String?
+  description String?
+  status      BookStatus @default(AVAILABLE)
+  createdAt   DateTime   @default(now())
+
+  owner          User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  borrowRequests BorrowRequest[]
+
+  @@index([ownerId])
+  @@index([status])
+}
+
+model Friendship {
+  id          String           @id @default(uuid())
+  requesterId String
+  addresseeId String
+  status      FriendshipStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+
+  requester User @relation("FriendshipRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  addressee User @relation("FriendshipAddressee", fields: [addresseeId], references: [id], onDelete: Cascade)
+
+  @@unique([requesterId, addresseeId])
+  @@index([addresseeId])
+}
+
+model BorrowRequest {
+  id          String              @id @default(uuid())
+  bookId      String
+  borrowerId  String
+  ownerId     String
+  status      BorrowRequestStatus @default(PENDING)
+  requestedAt DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  book     Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  borrower User @relation("BorrowRequestBorrower", fields: [borrowerId], references: [id], onDelete: Cascade)
+  owner    User @relation("BorrowRequestOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([bookId])
+  @@index([borrowerId])
+  @@index([ownerId])
+}
