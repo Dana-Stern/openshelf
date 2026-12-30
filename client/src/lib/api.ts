@@ -4,6 +4,12 @@ import type {
   RegisterCredentials,
   User,
 } from '../types/auth';
+import type {
+  Book,
+  BookSearchResult,
+  CreateBookInput,
+  RecognizedBook,
+} from '../types/book';
 
 export const TOKEN_STORAGE_KEY = 'openshelf_token';
 
@@ -51,9 +57,10 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const { token, headers, ...rest } = options;
   const authToken = token === undefined ? getStoredToken() : token;
+  const isFormData = rest.body instanceof FormData;
 
   const requestHeaders = new Headers(headers);
-  if (rest.body && !requestHeaders.has('Content-Type')) {
+  if (rest.body && !isFormData && !requestHeaders.has('Content-Type')) {
     requestHeaders.set('Content-Type', 'application/json');
   }
   if (authToken) {
@@ -68,6 +75,10 @@ export async function apiRequest<T>(
     });
   } catch {
     throw new ApiError(0, 'Unable to reach the server. Please try again.');
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
   }
 
   const contentType = response.headers.get('content-type') ?? '';
@@ -107,6 +118,46 @@ export const authApi = {
     return apiRequest<{ user: User }>('/auth/me', {
       method: 'GET',
       token,
+    });
+  },
+};
+
+export const booksApi = {
+  search(query: string): Promise<{ books: BookSearchResult[] }> {
+    const params = new URLSearchParams({ q: query });
+    return apiRequest<{ books: BookSearchResult[] }>(
+      `/books/search?${params.toString()}`,
+      {
+        method: 'GET',
+      }
+    );
+  },
+
+  recognize(file: File): Promise<{ book: RecognizedBook }> {
+    const formData = new FormData();
+    formData.append('image', file);
+    return apiRequest<{ book: RecognizedBook }>('/books/recognize', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  create(data: CreateBookInput): Promise<{ book: Book }> {
+    return apiRequest<{ book: Book }>('/books', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  getMyBooks(): Promise<{ books: Book[] }> {
+    return apiRequest<{ books: Book[] }>('/books/my', {
+      method: 'GET',
+    });
+  },
+
+  delete(bookId: string): Promise<void> {
+    return apiRequest<void>(`/books/${encodeURIComponent(bookId)}`, {
+      method: 'DELETE',
     });
   },
 };
