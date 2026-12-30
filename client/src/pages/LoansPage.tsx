@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import Navbar from '../components/Navbar';
-import { ApiError, borrowsApi } from '../lib/api';
+import { translateApiError } from '../i18n/translateError';
+import { borrowsApi } from '../lib/api';
 import type {
   BorrowRequestItem,
   BorrowRequestStatus,
@@ -10,35 +12,17 @@ import type {
 
 type LoansTab = 'incoming' | 'lent' | 'borrowed';
 
-const BORROW_STATUS_BADGE: Record<
-  BorrowRequestStatus,
-  { label: string; classes: string }
-> = {
-  PENDING: {
-    label: 'Pending Approval',
-    classes: 'bg-amber-50 text-amber-700 ring-amber-600/20',
-  },
-  APPROVED: {
-    label: 'Currently Borrowed',
-    classes: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20',
-  },
-  RETURN_PENDING: {
-    label: 'Waiting for owner confirmation',
-    classes: 'bg-sky-50 text-sky-700 ring-sky-600/20',
-  },
-  REJECTED: {
-    label: 'Declined',
-    classes: 'bg-red-50 text-red-700 ring-red-600/20',
-  },
-  RETURNED: {
-    label: 'Returned',
-    classes: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
-  },
+const BORROW_STATUS_CLASSES: Record<BorrowRequestStatus, string> = {
+  PENDING: 'bg-amber-50 text-amber-700 ring-amber-600/20',
+  APPROVED: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20',
+  RETURN_PENDING: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+  REJECTED: 'bg-red-50 text-red-700 ring-red-600/20',
+  RETURNED: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
 };
 
-function formatDate(iso: string): string {
+function formatDate(iso: string, locale: string): string {
   try {
-    return new Date(iso).toLocaleDateString(undefined, {
+    return new Date(iso).toLocaleDateString(locale, {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -69,13 +53,15 @@ function BookThumb({
       {coverUrl && !imgError ? (
         <img
           src={coverUrl}
-          alt={`Cover of ${title}`}
+          alt={title}
           onError={() => setImgError(true)}
           className="h-full w-full object-cover"
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-indigo-600 to-slate-900 p-1.5 text-center text-[10px] font-semibold leading-tight text-white">
-          <span className="line-clamp-3">{title}</span>
+          <span className="line-clamp-3" dir="auto">
+            {title}
+          </span>
         </div>
       )}
     </div>
@@ -83,6 +69,9 @@ function BookThumb({
 }
 
 export default function LoansPage() {
+  const { t, i18n } = useTranslation();
+  const dateLocale = i18n.language.startsWith('he') ? 'he-IL' : 'en-US';
+
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTabParam = parseTabParam(searchParams.get('tab'));
   const [activeTab, setActiveTab] = useState<LoansTab>(
@@ -118,15 +107,11 @@ export default function LoansPage() {
         }
       }
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('Could not load loans and requests. Please try again.');
-      }
+      setError(translateApiError(err, t, 'loans.loadError'));
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadBorrows();
@@ -137,7 +122,6 @@ export default function LoansPage() {
     [overview.incoming]
   );
 
-  // Include both RETURN_PENDING (highlighted at top) and APPROVED loans
   const lentOut = useMemo(() => {
     const active = overview.incoming.filter(
       (r) => r.status === 'RETURN_PENDING' || r.status === 'APPROVED'
@@ -187,12 +171,17 @@ export default function LoansPage() {
       if (action === 'approve') {
         await borrowsApi.approve(item.id);
         setMessage(
-          `Approved request — "${item.book.title}" is now lent to ${item.borrower.name}.`
+          t('loans.approvedMessage', {
+            title: item.book.title,
+            borrower: item.borrower.name,
+          })
         );
       } else if (action === 'reject') {
         await borrowsApi.reject(item.id);
         setMessage(
-          `Declined request for "${item.book.title}". The book is available again.`
+          t('loans.rejectedMessage', {
+            title: item.book.title,
+          })
         );
       } else if (action === 'request-return') {
         const { borrowRequest } = await borrowsApi.requestReturn(item.id);
@@ -203,7 +192,10 @@ export default function LoansPage() {
           ),
         }));
         setMessage(
-          `Marked "${item.book.title}" as returned. Waiting for ${item.owner.name} to confirm receipt.`
+          t('loans.borrowerReturnedMessage', {
+            title: item.book.title,
+            owner: item.owner.name,
+          })
         );
       } else {
         const { borrowRequest } = await borrowsApi.markReturned(item.id);
@@ -215,17 +207,13 @@ export default function LoansPage() {
         }));
         setMessage(
           item.status === 'RETURN_PENDING'
-            ? `Confirmed return of "${item.book.title}". It is now available in your library.`
-            : `Marked "${item.book.title}" as returned. It is now available in your library.`
+            ? t('loans.ownerConfirmedReturnMessage', { title: item.book.title })
+            : t('loans.ownerMarkedReturnMessage', { title: item.book.title })
         );
       }
       await loadBorrows();
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('Action failed. Please try again.');
-      }
+      setError(translateApiError(err, t, 'loans.actionError'));
     } finally {
       setBusy(item.id, false);
     }
@@ -244,15 +232,28 @@ export default function LoansPage() {
     [lentOut]
   );
 
-  const tabs: Array<{ id: LoansTab; label: string; count: number; highlight?: boolean }> = [
-    { id: 'incoming', label: 'Incoming Requests', count: incomingPending.length },
+  const tabs: Array<{
+    id: LoansTab;
+    label: string;
+    count: number;
+    highlight?: boolean;
+  }> = [
+    {
+      id: 'incoming',
+      label: t('loans.tabs.incoming'),
+      count: incomingPending.length,
+    },
     {
       id: 'lent',
-      label: 'Lent Out',
+      label: t('loans.tabs.lent'),
       count: lentOut.length,
       highlight: returnPendingCount > 0,
     },
-    { id: 'borrowed', label: 'Borrowed by Me', count: activeBorrowedCount },
+    {
+      id: 'borrowed',
+      label: t('loans.tabs.borrowed'),
+      count: activeBorrowedCount,
+    },
   ];
 
   return (
@@ -262,12 +263,9 @@ export default function LoansPage() {
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Loans &amp; Requests
+            {t('loans.title')}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Manage incoming borrow requests, confirm returned books, and track
-            books you&apos;ve borrowed.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t('loans.subtitle')}</p>
         </div>
 
         {/* Alerts */}
@@ -282,7 +280,7 @@ export default function LoansPage() {
               onClick={() => void loadBorrows()}
               className="text-xs font-semibold underline hover:text-red-800"
             >
-              Retry
+              {t('common.retry')}
             </button>
           </div>
         )}
@@ -295,7 +293,7 @@ export default function LoansPage() {
               onClick={() => setMessage(null)}
               className="text-xs font-semibold underline hover:text-emerald-900"
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
         )}
@@ -364,11 +362,10 @@ export default function LoansPage() {
             incomingPending.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
                 <p className="text-base font-semibold text-slate-800">
-                  No incoming borrow requests
+                  {t('loans.emptyIncomingTitle')}
                 </p>
                 <p className="mt-1 text-sm text-slate-500">
-                  When a friend asks to borrow one of your books, it will appear
-                  here for approval.
+                  {t('loans.emptyIncomingSubtitle')}
                 </p>
               </div>
             ) : (
@@ -386,19 +383,21 @@ export default function LoansPage() {
                           coverUrl={req.book.coverUrl}
                         />
                         <div className="min-w-0">
-                          <h3 className="text-base font-semibold text-slate-900">
+                          <h3
+                            className="text-base font-semibold text-slate-900"
+                            dir="auto"
+                          >
                             {req.book.title}
                           </h3>
-                          <p className="text-sm text-slate-600">
+                          <p className="text-sm text-slate-600" dir="auto">
                             {req.book.author}
                           </p>
                           <p className="mt-2 text-xs text-slate-500">
-                            Requested by{' '}
-                            <span className="font-semibold text-slate-800">
-                              {req.borrower.name}
-                            </span>{' '}
-                            ({req.borrower.email}) on{' '}
-                            {formatDate(req.requestedAt)}
+                            {t('loans.requestedByOn', {
+                              name: req.borrower.name,
+                              email: req.borrower.email,
+                              date: formatDate(req.requestedAt, dateLocale),
+                            })}
                           </p>
                         </div>
                       </div>
@@ -410,7 +409,7 @@ export default function LoansPage() {
                           onClick={() => void handleAction(req, 'approve')}
                           className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          {isBusy ? 'Working...' : 'Approve'}
+                          {isBusy ? t('common.working') : t('loans.approve')}
                         </button>
                         <button
                           type="button"
@@ -418,7 +417,7 @@ export default function LoansPage() {
                           onClick={() => void handleAction(req, 'reject')}
                           className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          Reject
+                          {t('loans.reject')}
                         </button>
                       </div>
                     </article>
@@ -430,11 +429,10 @@ export default function LoansPage() {
             lentOut.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
                 <p className="text-base font-semibold text-slate-800">
-                  No books currently lent out
+                  {t('loans.emptyLentTitle')}
                 </p>
                 <p className="mt-1 text-sm text-slate-500">
-                  Approved borrow requests will be tracked here until the book
-                  is returned.
+                  {t('loans.emptyLentSubtitle')}
                 </p>
               </div>
             ) : (
@@ -459,29 +457,31 @@ export default function LoansPage() {
                         />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-semibold text-slate-900">
+                            <h3
+                              className="text-base font-semibold text-slate-900"
+                              dir="auto"
+                            >
                               {loan.book.title}
                             </h3>
                             {isReturnPending ? (
                               <span className="inline-flex items-center rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800 ring-1 ring-inset ring-sky-600/25">
-                                Borrower marked as returned
+                                {t('loans.badges.borrowerMarkedReturned')}
                               </span>
                             ) : (
                               <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
-                                Lent Out
+                                {t('loans.badges.lentOut')}
                               </span>
                             )}
                           </div>
-                          <p className="text-sm text-slate-600">
+                          <p className="text-sm text-slate-600" dir="auto">
                             {loan.book.author}
                           </p>
                           <p className="mt-2 text-xs text-slate-500">
-                            Borrowed by{' '}
-                            <span className="font-semibold text-slate-800">
-                              {loan.borrower.name}
-                            </span>{' '}
-                            ({loan.borrower.email}) &middot; Updated{' '}
-                            {formatDate(loan.updatedAt)}
+                            {t('loans.borrowedByUpdated', {
+                              name: loan.borrower.name,
+                              email: loan.borrower.email,
+                              date: formatDate(loan.updatedAt, dateLocale),
+                            })}
                           </p>
                         </div>
                       </div>
@@ -495,8 +495,8 @@ export default function LoansPage() {
                             className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             {isBusy
-                              ? 'Confirming...'
-                              : 'Confirm Return Received'}
+                              ? t('loans.confirming')
+                              : t('loans.confirmReturnReceived')}
                           </button>
                         ) : (
                           <button
@@ -505,7 +505,9 @@ export default function LoansPage() {
                             onClick={() => void handleAction(loan, 'return')}
                             className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                           >
-                            {isBusy ? 'Updating...' : 'Mark as Returned'}
+                            {isBusy
+                              ? t('common.updating')
+                              : t('loans.markAsReturned')}
                           </button>
                         )}
                       </div>
@@ -517,22 +519,23 @@ export default function LoansPage() {
           ) : borrowedByMe.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
               <p className="text-base font-semibold text-slate-800">
-                You haven&apos;t requested or borrowed any books yet
+                {t('loans.emptyBorrowedTitle')}
               </p>
               <p className="mt-1 text-sm text-slate-500">
-                Browse your friends&apos; libraries to request a book to read.
+                {t('loans.emptyBorrowedSubtitle')}
               </p>
               <Link
                 to="/friends"
                 className="mt-5 inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
               >
-                Browse Friends
+                {t('loans.browseFriends')}
               </Link>
             </div>
           ) : (
             <div className="space-y-4">
               {borrowedByMe.map((item) => {
-                const badge = BORROW_STATUS_BADGE[item.status];
+                const badgeClasses = BORROW_STATUS_CLASSES[item.status];
+                const badgeLabel = t(`loans.badges.${item.status}`);
                 const isBusy = busyIds.has(item.id);
                 const isApproved = item.status === 'APPROVED';
 
@@ -552,29 +555,35 @@ export default function LoansPage() {
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold text-slate-900">
+                          <h3
+                            className="text-base font-semibold text-slate-900"
+                            dir="auto"
+                          >
                             {item.book.title}
                           </h3>
                           {isApproved && (
                             <span
-                              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${badge.classes}`}
+                              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${badgeClasses}`}
                             >
-                              {badge.label}
+                              {badgeLabel}
                             </span>
                           )}
                         </div>
-                        <p className="text-sm text-slate-600">
+                        <p className="text-sm text-slate-600" dir="auto">
                           {item.book.author}
                         </p>
                         <p className="mt-2 text-xs text-slate-500">
-                          Owner:{' '}
+                          {t('loans.ownerLabel')}{' '}
                           <Link
                             to={`/friends/${item.owner.id}/library`}
                             className="font-semibold text-indigo-600 hover:text-indigo-500"
                           >
                             {item.owner.name}
                           </Link>{' '}
-                          &middot; Requested {formatDate(item.requestedAt)}
+                          &middot;{' '}
+                          {t('loans.requestedOn', {
+                            date: formatDate(item.requestedAt, dateLocale),
+                          })}
                         </p>
                       </div>
                     </div>
@@ -589,13 +598,15 @@ export default function LoansPage() {
                           }
                           className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          {isBusy ? 'Submitting...' : 'Mark as Returned'}
+                          {isBusy
+                            ? t('common.submitting')
+                            : t('loans.markAsReturned')}
                         </button>
                       ) : (
                         <span
-                          className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${badge.classes}`}
+                          className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset ${badgeClasses}`}
                         >
-                          {badge.label}
+                          {badgeLabel}
                         </span>
                       )}
                     </div>

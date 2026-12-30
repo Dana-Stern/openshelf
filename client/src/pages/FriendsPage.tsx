@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
-import { ApiError, friendsApi, usersApi } from '../lib/api';
+import { translateApiError } from '../i18n/translateError';
+import { friendsApi, usersApi } from '../lib/api';
 import type { FriendsOverview, UserSearchResult } from '../types/friend';
 
 function getInitials(name: string): string {
@@ -13,6 +15,10 @@ function getInitials(name: string): string {
 }
 
 export default function FriendsPage() {
+  const { t, i18n } = useTranslation();
+  const isRtl = i18n.language.startsWith('he');
+  const forwardArrow = isRtl ? '←' : '→';
+
   const [overview, setOverview] = useState<FriendsOverview>({
     friends: [],
     incomingRequests: [],
@@ -41,54 +47,49 @@ export default function FriendsPage() {
       const data = await friendsApi.getAll();
       setOverview(data);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setPageError(err.message);
-      } else {
-        setPageError('Could not load your friends list. Please try again.');
-      }
+      setPageError(translateApiError(err, t, 'friends.loadError'));
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadFriends();
   }, [loadFriends]);
 
-  const executeSearch = useCallback(async (rawQuery: string) => {
-    const trimmed = rawQuery.trim();
-    const reqId = ++searchReqIdRef.current;
+  const executeSearch = useCallback(
+    async (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      const reqId = ++searchReqIdRef.current;
 
-    if (!trimmed) {
-      setSearchResults([]);
-      setHasSearched(false);
-      setLastQuery('');
-      setSearchError(null);
-      setIsSearching(false);
-      return;
-    }
-
-    setIsSearching(true);
-    setSearchError(null);
-    try {
-      const { users } = await usersApi.search(trimmed);
-      if (reqId !== searchReqIdRef.current) return;
-      setSearchResults(users);
-      setLastQuery(trimmed);
-      setHasSearched(true);
-    } catch (err) {
-      if (reqId !== searchReqIdRef.current) return;
-      if (err instanceof ApiError) {
-        setSearchError(err.message);
-      } else {
-        setSearchError('Could not search users right now. Please try again.');
-      }
-    } finally {
-      if (reqId === searchReqIdRef.current) {
+      if (!trimmed) {
+        setSearchResults([]);
+        setHasSearched(false);
+        setLastQuery('');
+        setSearchError(null);
         setIsSearching(false);
+        return;
       }
-    }
-  }, []);
+
+      setIsSearching(true);
+      setSearchError(null);
+      try {
+        const { users } = await usersApi.search(trimmed);
+        if (reqId !== searchReqIdRef.current) return;
+        setSearchResults(users);
+        setLastQuery(trimmed);
+        setHasSearched(true);
+      } catch (err) {
+        if (reqId !== searchReqIdRef.current) return;
+        setSearchError(translateApiError(err, t, 'friends.searchError'));
+      } finally {
+        if (reqId === searchReqIdRef.current) {
+          setIsSearching(false);
+        }
+      }
+    },
+    [t]
+  );
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
@@ -158,13 +159,11 @@ export default function FriendsPage() {
           ...prev.outgoingRequests.filter((r) => r.user.id !== targetUser.id),
         ],
       }));
-      setActionMessage(`Friend request sent to ${targetUser.name}.`);
+      setActionMessage(
+        t('friends.requestSentSuccess', { name: targetUser.name })
+      );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setPageError(err.message);
-      } else {
-        setPageError('Could not send friend request. Please try again.');
-      }
+      setPageError(translateApiError(err, t, 'friends.sendRequestError'));
     } finally {
       setBusy(targetUser.id, false);
     }
@@ -182,8 +181,6 @@ export default function FriendsPage() {
 
     try {
       const { friendship } = await friendsApi.respond(friendshipId, action);
-
-      // Refresh overview so book count is accurate when accepted
       await loadFriends();
 
       setSearchResults((prev) =>
@@ -203,15 +200,11 @@ export default function FriendsPage() {
 
       setActionMessage(
         action === 'ACCEPT'
-          ? `You are now friends with ${requesterName}.`
-          : `Declined friend request from ${requesterName}.`
+          ? t('friends.acceptedSuccess', { name: requesterName })
+          : t('friends.rejectedSuccess', { name: requesterName })
       );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setPageError(err.message);
-      } else {
-        setPageError('Could not respond to friend request. Please try again.');
-      }
+      setPageError(translateApiError(err, t, 'friends.respondError'));
     } finally {
       setBusy(friendshipId, false);
     }
@@ -222,14 +215,11 @@ export default function FriendsPage() {
       <Navbar />
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        {/* Page Header */}
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Friends
+            {t('friends.title')}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Connect with friends to browse their home libraries and share books.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t('friends.subtitle')}</p>
         </div>
 
         {/* Alerts */}
@@ -244,7 +234,7 @@ export default function FriendsPage() {
               onClick={() => setPageError(null)}
               className="text-xs font-semibold underline hover:text-red-800"
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
         )}
@@ -257,7 +247,7 @@ export default function FriendsPage() {
               onClick={() => setActionMessage(null)}
               className="text-xs font-semibold underline hover:text-emerald-900"
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
         )}
@@ -265,26 +255,27 @@ export default function FriendsPage() {
         {/* Section 1: Find Friends */}
         <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <h2 className="text-base font-semibold text-slate-900">
-            Find Friends
+            {t('friends.findHeading')}
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Search OpenShelf readers by name or email address.
+            {t('friends.findSubtitle')}
           </p>
 
           <form onSubmit={handleSearchSubmit} className="mt-4 flex gap-2">
             <input
               type="search"
+              dir={searchQuery ? 'auto' : undefined}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by name or email..."
-              className="block flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+              placeholder={t('friends.searchPlaceholder')}
+              className="block flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-start text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
             />
             <button
               type="submit"
               disabled={isSearching || !searchQuery.trim()}
               className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSearching ? 'Searching...' : 'Search'}
+              {isSearching ? t('common.searching') : t('common.search')}
             </button>
           </form>
 
@@ -314,7 +305,7 @@ export default function FriendsPage() {
 
           {!isSearching && hasSearched && searchResults.length === 0 && (
             <p className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
-              No users found matching &ldquo;{lastQuery}&rdquo;.
+              {t('friends.noUsersFound', { query: lastQuery })}
             </p>
           )}
 
@@ -338,10 +329,16 @@ export default function FriendsPage() {
                         {getInitials(user.name)}
                       </div>
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-slate-900">
+                        <p
+                          className="truncate text-sm font-semibold text-slate-900"
+                          dir="auto"
+                        >
                           {user.name}
                         </p>
-                        <p className="truncate text-xs text-slate-500">
+                        <p
+                          className="truncate text-xs text-slate-500"
+                          dir="ltr"
+                        >
                           {user.email}
                         </p>
                       </div>
@@ -351,18 +348,18 @@ export default function FriendsPage() {
                       {status === 'ACCEPTED' ? (
                         <>
                           <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-                            Friends
+                            {t('friends.badgeFriends')}
                           </span>
                           <Link
                             to={`/friends/${user.id}/library`}
                             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                           >
-                            View Library
+                            {t('friends.viewLibrary')}
                           </Link>
                         </>
                       ) : status === 'PENDING' && direction === 'OUTGOING' ? (
                         <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20">
-                          Request Sent
+                          {t('friends.requestSent')}
                         </span>
                       ) : status === 'PENDING' &&
                         direction === 'INCOMING' &&
@@ -381,7 +378,7 @@ export default function FriendsPage() {
                             }
                             className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
                           >
-                            Accept
+                            {t('friends.accept')}
                           </button>
                           <button
                             type="button"
@@ -396,7 +393,7 @@ export default function FriendsPage() {
                             }
                             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
                           >
-                            Reject
+                            {t('friends.reject')}
                           </button>
                         </>
                       ) : (
@@ -406,7 +403,9 @@ export default function FriendsPage() {
                           onClick={() => void handleSendRequest(user)}
                           className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          {isSending ? 'Sending...' : 'Add Friend'}
+                          {isSending
+                            ? t('friends.sending')
+                            : t('friends.addFriend')}
                         </button>
                       )}
                     </div>
@@ -417,7 +416,7 @@ export default function FriendsPage() {
           )}
         </section>
 
-        {/* Section 2: Pending Requests (Incoming & Outgoing) */}
+        {/* Section 2: Pending Requests */}
         {!isLoading &&
           (overview.incomingRequests.length > 0 ||
             overview.outgoingRequests.length > 0) && (
@@ -426,7 +425,7 @@ export default function FriendsPage() {
               <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-semibold text-slate-900">
-                    Incoming Requests
+                    {t('friends.incomingHeading')}
                   </h2>
                   {overview.incomingRequests.length > 0 && (
                     <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
@@ -437,7 +436,7 @@ export default function FriendsPage() {
 
                 {overview.incomingRequests.length === 0 ? (
                   <p className="mt-4 text-sm text-slate-500">
-                    No incoming friend requests right now.
+                    {t('friends.noIncoming')}
                   </p>
                 ) : (
                   <ul className="mt-4 divide-y divide-slate-100">
@@ -453,10 +452,16 @@ export default function FriendsPage() {
                               {getInitials(req.user.name)}
                             </div>
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-slate-900">
+                              <p
+                                className="truncate text-sm font-semibold text-slate-900"
+                                dir="auto"
+                              >
                                 {req.user.name}
                               </p>
-                              <p className="truncate text-xs text-slate-500">
+                              <p
+                                className="truncate text-xs text-slate-500"
+                                dir="ltr"
+                              >
                                 {req.user.email}
                               </p>
                             </div>
@@ -476,7 +481,7 @@ export default function FriendsPage() {
                               }
                               className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
                             >
-                              Accept
+                              {t('friends.accept')}
                             </button>
                             <button
                               type="button"
@@ -491,7 +496,7 @@ export default function FriendsPage() {
                               }
                               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
                             >
-                              Reject
+                              {t('friends.reject')}
                             </button>
                           </div>
                         </li>
@@ -505,7 +510,7 @@ export default function FriendsPage() {
               <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-semibold text-slate-900">
-                    Sent Requests
+                    {t('friends.sentHeading')}
                   </h2>
                   {overview.outgoingRequests.length > 0 && (
                     <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-600">
@@ -516,7 +521,7 @@ export default function FriendsPage() {
 
                 {overview.outgoingRequests.length === 0 ? (
                   <p className="mt-4 text-sm text-slate-500">
-                    No pending sent requests.
+                    {t('friends.noSent')}
                   </p>
                 ) : (
                   <ul className="mt-4 divide-y divide-slate-100">
@@ -530,17 +535,23 @@ export default function FriendsPage() {
                             {getInitials(req.user.name)}
                           </div>
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-slate-900">
+                            <p
+                              className="truncate text-sm font-semibold text-slate-900"
+                              dir="auto"
+                            >
                               {req.user.name}
                             </p>
-                            <p className="truncate text-xs text-slate-500">
+                            <p
+                              className="truncate text-xs text-slate-500"
+                              dir="ltr"
+                            >
                               {req.user.email}
                             </p>
                           </div>
                         </div>
 
                         <span className="shrink-0 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20">
-                          Pending
+                          {t('friends.pending')}
                         </span>
                       </li>
                     ))}
@@ -554,7 +565,7 @@ export default function FriendsPage() {
         <section className="mt-6">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-bold text-slate-900">
-              Your Friends{' '}
+              {t('friends.yourFriendsHeading')}{' '}
               {!isLoading && (
                 <span className="text-sm font-normal text-slate-500">
                   ({overview.friends.length})
@@ -583,11 +594,10 @@ export default function FriendsPage() {
           ) : overview.friends.length === 0 ? (
             <div className="mt-4 rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
               <p className="text-sm font-semibold text-slate-800">
-                No friends yet
+                {t('friends.noFriendsTitle')}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Use the search bar above to find readers by name or email and
-                send a friend request.
+                {t('friends.noFriendsSubtitle')}
               </p>
             </div>
           ) : (
@@ -603,10 +613,13 @@ export default function FriendsPage() {
                       {getInitials(friend.user.name)}
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate text-base font-semibold text-slate-900 group-hover:text-indigo-700">
+                      <p
+                        className="truncate text-base font-semibold text-slate-900 group-hover:text-indigo-700"
+                        dir="auto"
+                      >
                         {friend.user.name}
                       </p>
-                      <p className="truncate text-xs text-slate-500">
+                      <p className="truncate text-xs text-slate-500" dir="ltr">
                         {friend.user.email}
                       </p>
                     </div>
@@ -614,11 +627,12 @@ export default function FriendsPage() {
 
                   <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3.5">
                     <span className="text-xs font-medium text-slate-600">
-                      {friend.user.bookCount}{' '}
-                      {friend.user.bookCount === 1 ? 'book' : 'books'} on shelf
+                      {t('friends.booksOnShelf', {
+                        count: friend.user.bookCount,
+                      })}
                     </span>
-                    <span className="text-xs font-semibold text-indigo-600 transition group-hover:translate-x-0.5">
-                      View Library &rarr;
+                    <span className="text-xs font-semibold text-indigo-600">
+                      {t('friends.viewLibrary')} {forwardArrow}
                     </span>
                   </div>
                 </Link>
