@@ -1,7 +1,7 @@
 import multer from 'multer';
 import { AppError } from '../utils/errors';
 
-const ALLOWED_MIME_TYPES = new Set([
+const COVER_MIME_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
   'image/png',
@@ -11,16 +11,23 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/heif',
 ]);
 
+const SHELF_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+]);
+
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
-const upload = multer({
+const coverUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_FILE_SIZE_BYTES,
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
-    if (!ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase())) {
+    if (!COVER_MIME_TYPES.has(file.mimetype.toLowerCase())) {
       cb(
         new AppError(
           400,
@@ -33,4 +40,25 @@ const upload = multer({
   },
 });
 
-export const uploadCoverImage = upload.single('image');
+const shelfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_FILE_SIZE_BYTES,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (!SHELF_MIME_TYPES.has(file.mimetype.toLowerCase())) {
+      cb(
+        new AppError(
+          400,
+          'Please upload a valid bookshelf image (JPEG, PNG, or WebP, up to 10 MB).'
+        )
+      );
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+export const uploadCoverImage = coverUpload.single('image');
+export const uploadShelfImage = shelfUpload.single('image');

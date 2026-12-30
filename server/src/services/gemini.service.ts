@@ -7,14 +7,34 @@ export interface ExtractedBookInfo {
   author: string;
 }
 
-function parseJsonResponse(raw: string): ExtractedBookInfo {
-  const cleaned = raw
+export type DetectionConfidence = 'high' | 'medium' | 'low';
+
+export interface ShelfBookDetection {
+  title: string;
+  author: string;
+  confidence: DetectionConfidence;
+}
+
+function createGeminiClient(): GoogleGenAI {
+  if (!env.geminiApiKey) {
+    throw new AppError(
+      503,
+      'GEMINI_API_KEY is not configured on the server. Add it to server/.env and restart the server.'
+    );
+  }
+  return new GoogleGenAI({ apiKey: env.geminiApiKey });
+}
+
+function stripMarkdownFences(raw: string): string {
+  return raw
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+}
 
-  const parsed = JSON.parse(cleaned) as Partial<ExtractedBookInfo>;
+function parseJsonResponse(raw: string): ExtractedBookInfo {
+  const parsed = JSON.parse(stripMarkdownFences(raw)) as Partial<ExtractedBookInfo>;
 
   return {
     title: typeof parsed.title === 'string' ? parsed.title.trim() : '',
@@ -22,18 +42,50 @@ function parseJsonResponse(raw: string): ExtractedBookInfo {
   };
 }
 
+function normalizeConfidence(value: unknown): DetectionConfidence {
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'high' || lower === 'medium' || lower === 'low') {
+      return lower;
+    }
+  }
+  return 'medium';
+}
+
+function parseShelfJsonResponse(raw: string): ShelfBookDetection[] {
+  const cleaned = stripMarkdownFences(raw);
+  if (!cleaned) return [];
+
+  const parsed: unknown = JSON.parse(cleaned);
+  if (!Array.isArray(parsed)) {
+    throw new Error('Expected JSON array from Gemini shelf response');
+  }
+
+  const results: ShelfBookDetection[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const title = typeof record.title === 'string' ? record.title.trim() : '';
+    const author = typeof record.author === 'string' ? record.author.trim() : '';
+    if (!title) continue;
+
+    results.push({
+      title: title.slice(0, 200),
+      author: author.slice(0, 200),
+      confidence: normalizeConfidence(record.confidence),
+    });
+
+    if (results.length >= 100) break;
+  }
+
+  return results;
+}
+
 export async function extractBookFromCoverImage(
   imageBuffer: Buffer,
   mimeType: string
 ): Promise<ExtractedBookInfo> {
-  if (!env.geminiApiKey) {
-    throw new AppError(
-      503,
-      'GEMINI_API_KEY is not configured on the server. Add it to server/.env and restart the server.'
-    );
-  }
-
-  const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
+  const ai = createGeminiClient();
 
   let rawText = '';
   try {
@@ -116,4 +168,92 @@ export async function extractBookFromCoverImage(
   }
 
   return extracted;
+}
+
+export async function extractBooksFromShelfImage(
+  imageBuffer: Buffer,
+  mimeType: string
+): Promise<ShelfBookDetection[]> {
+  const ai = createGeminiClient();
+
+  let rawText = '';
+  try {
+    const response = await ai.models.generateContent({
+      model: env.geminiModel,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: imageBuffer.toString('base64'),
+              },
+            },
+            {
+              text: [
+                'Carefully examine this bookshelf photo and identify every readable book spine and cover.',
+                'Scan systematically shelf by shelf, from top to bottom and left to right.',
+                'CRITICAL LANGUAGE RULE: Preserve each book title and author in the EXACT original language and script printed on the book (for example, keep Hebrew titles in Hebrew and English titles in English). Do NOT translate titles or authors into another language.',
+                'If two clearly distinct physical copies of the same book sit on the shelf, include a separate entry for each physical copy.',
+                'If a book spine is completely blurry, dark, cut off, or unreadable, SKIP it completely — do NOT guess or hallucinate titles.',
+                'If an author is not visible on the spine, set "author" to an empty string "".',
+                'For each detected book, set "confidence" to "high" (clearly readable), "medium" (partially angled/faint but likely right), or "low" (uncertain text that the user should verify).',
+                'Return ONLY a JSON array of objects with fields "title", "author", and "confidence". Return [] if no readable books are visible.',
+              ].join(' '),
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              title: {
+                type: Type.STRING,
+                description:
+                  'Book title in the exact original language printed on the spine or cover.',
+              },
+              author: {
+                type: Type.STRING,
+                description:
+                  'Author name in the original language if visible, otherwise empty string.',
+              },
+              confidence: {
+                type: Type.STRING,
+                enum: ['high', 'medium', 'low'],
+                description: 'Readability confidence level.',
+              },
+            },
+            required: ['title', 'author', 'confidence'],
+          },
+        },
+      },
+    });
+
+    rawText = response.text ?? '';
+  } catch (err) {
+    console.error('Gemini Vision shelf scan error:', err);
+    throw new AppError(
+      502,
+      'Failed to scan the bookshelf photo with Gemini Vision. Please try again.'
+    );
+  }
+
+  if (!rawText.trim()) {
+    return [];
+  }
+
+  try {
+    return parseShelfJsonResponse(rawText);
+  } catch (err) {
+    console.error('Failed to parse Gemini shelf JSON response:', rawText, err);
+    throw new AppError(
+      502,
+      'Received an unexpected response while scanning the bookshelf. Please try again.'
+    );
+  }
 }
