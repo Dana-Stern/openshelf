@@ -10,6 +10,12 @@ import type {
   CreateBookInput,
   RecognizedBook,
 } from '../types/book';
+import type {
+  FriendLibraryResponse,
+  FriendshipRecord,
+  FriendsOverview,
+  UserSearchResult,
+} from '../types/friend';
 
 export const TOKEN_STORAGE_KEY = 'openshelf_token';
 
@@ -159,5 +165,48 @@ export const booksApi = {
     return apiRequest<void>(`/books/${encodeURIComponent(bookId)}`, {
       method: 'DELETE',
     });
+  },
+};
+
+export const usersApi = {
+  search(query: string): Promise<{ users: UserSearchResult[] }> {
+    const params = new URLSearchParams({ q: query });
+    return apiRequest<{ users: UserSearchResult[] }>(
+      `/users/search?${params.toString()}`,
+      { method: 'GET' }
+    );
+  },
+};
+
+export const friendsApi = {
+  getAll(): Promise<FriendsOverview> {
+    return apiRequest<FriendsOverview>('/friends', { method: 'GET' });
+  },
+
+  sendRequest(addresseeId: string): Promise<{ friendship: FriendshipRecord }> {
+    return apiRequest<{ friendship: FriendshipRecord }>('/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({ addresseeId }),
+    });
+  },
+
+  respond(
+    friendshipId: string,
+    action: 'ACCEPT' | 'REJECT'
+  ): Promise<{ friendship: FriendshipRecord }> {
+    return apiRequest<{ friendship: FriendshipRecord }>(
+      `/friends/${encodeURIComponent(friendshipId)}/respond`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ action }),
+      }
+    );
+  },
+
+  getFriendBooks(friendId: string): Promise<FriendLibraryResponse> {
+    return apiRequest<FriendLibraryResponse>(
+      `/friends/${encodeURIComponent(friendId)}/books`,
+      { method: 'GET' }
+    );
   },
 };
