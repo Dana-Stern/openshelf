@@ -1,13 +1,17 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 export default function Navbar() {
   const { user, logout } = useAuth();
+  const { pathname } = useLocation();
+
+  const isLibraryActive = pathname === '/' || pathname === '/library';
+  const isFriendsActive = pathname.startsWith('/friends');
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
-        <div className="flex items-center gap-6">
+        <div className="flex items-center gap-4 sm:gap-6">
           <Link to="/" className="flex items-center gap-2.5">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white shadow-sm">
               OS
@@ -17,12 +21,26 @@ export default function Navbar() {
             </span>
           </Link>
 
-          <nav className="hidden items-center gap-1 sm:flex">
+          <nav className="flex items-center gap-1">
             <Link
               to="/"
-              className="rounded-lg bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700"
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                isLibraryActive
+                  ? 'bg-indigo-50 text-indigo-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
             >
               My Library
+            </Link>
+            <Link
+              to="/friends"
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                isFriendsActive
+                  ? 'bg-indigo-50 text-indigo-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              Friends
             </Link>
           </nav>
         </div>
