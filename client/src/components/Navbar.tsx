@@ -1,9 +1,12 @@
+import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import LanguageSwitcher from './LanguageSwitcher';
 
 export default function Navbar() {
   const { user, logout } = useAuth();
   const { pathname } = useLocation();
+  const { t } = useTranslation();
 
   const isLibraryActive = pathname === '/' || pathname === '/library';
   const isFriendsActive = pathname.startsWith('/friends');
@@ -18,7 +21,7 @@ export default function Navbar() {
               OS
             </span>
             <span className="hidden text-lg font-bold tracking-tight text-slate-900 sm:inline">
-              OpenShelf
+              {t('app.name')}
             </span>
           </Link>
 
@@ -31,7 +34,7 @@ export default function Navbar() {
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              My Library
+              {t('nav.myLibrary')}
             </Link>
             <Link
               to="/friends"
@@ -41,7 +44,7 @@ export default function Navbar() {
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              Friends
+              {t('nav.friends')}
             </Link>
             <Link
               to="/loans"
@@ -51,22 +54,27 @@ export default function Navbar() {
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              Loans &amp; Requests
+              {t('nav.loans')}
             </Link>
           </nav>
         </div>
 
-        <div className="flex shrink-0 items-center gap-4">
-          <div className="hidden text-right md:block">
-            <p className="text-sm font-medium text-slate-900">{user?.name}</p>
-            <p className="text-xs text-slate-500">{user?.email}</p>
+        <div className="flex shrink-0 items-center gap-2.5 sm:gap-3.5">
+          <LanguageSwitcher />
+          <div className="hidden text-end md:block">
+            <p className="text-sm font-medium text-slate-900" dir="auto">
+              {user?.name}
+            </p>
+            <p className="text-xs text-slate-500" dir="ltr">
+              {user?.email}
+            </p>
           </div>
           <button
             type="button"
             onClick={logout}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 sm:px-3.5"
           >
-            Sign out
+            {t('nav.signOut')}
           </button>
         </div>
       </div>

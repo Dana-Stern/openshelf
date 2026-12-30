@@ -7,8 +7,11 @@ import {
   type DragEvent,
   type FormEvent,
 } from 'react';
-import { ApiError, booksApi } from '../lib/api';
+import { useTranslation } from 'react-i18next';
+import { translateApiError } from '../i18n/translateError';
+import { booksApi } from '../lib/api';
 import type { Book, BookSearchResult, RecognizedBook } from '../types/book';
+import { translateGenre } from '../utils/translateGenre';
 
 interface AddBookModalProps {
   isOpen: boolean;
@@ -43,6 +46,8 @@ export default function AddBookModal({
   onClose,
   onBookAdded,
 }: AddBookModalProps) {
+  const { t, i18n } = useTranslation();
+
   const [step, setStep] = useState<ModalStep>('select');
   const [activeTab, setActiveTab] = useState<SelectTab>('scan');
   const [reviewSource, setReviewSource] = useState<ReviewSource>('scan');
@@ -127,43 +132,41 @@ export default function AddBookModal({
     }
   }, [isOpen, step, activeTab]);
 
-  const executeSearch = useCallback(async (rawQuery: string) => {
-    const trimmed = rawQuery.trim();
-    const requestId = ++searchRequestIdRef.current;
+  const executeSearch = useCallback(
+    async (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      const requestId = ++searchRequestIdRef.current;
 
-    if (!trimmed) {
-      setSearchResults([]);
-      setHasSearched(false);
-      setLastSearchedQuery('');
-      setIsSearching(false);
-      setError(null);
-      return;
-    }
-
-    setIsSearching(true);
-    setError(null);
-    try {
-      const { books } = await booksApi.search(trimmed);
-      if (requestId !== searchRequestIdRef.current) return;
-      setSearchResults(books);
-      setBrokenResultImages(new Set());
-      setLastSearchedQuery(trimmed);
-      setHasSearched(true);
-    } catch (err) {
-      if (requestId !== searchRequestIdRef.current) return;
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('Could not search books right now. Please try again.');
-      }
-    } finally {
-      if (requestId === searchRequestIdRef.current) {
+      if (!trimmed) {
+        setSearchResults([]);
+        setHasSearched(false);
+        setLastSearchedQuery('');
         setIsSearching(false);
+        setError(null);
+        return;
       }
-    }
-  }, []);
 
-  // Debounced search as user types in the Search Book tab
+      setIsSearching(true);
+      setError(null);
+      try {
+        const { books } = await booksApi.search(trimmed);
+        if (requestId !== searchRequestIdRef.current) return;
+        setSearchResults(books);
+        setBrokenResultImages(new Set());
+        setLastSearchedQuery(trimmed);
+        setHasSearched(true);
+      } catch (err) {
+        if (requestId !== searchRequestIdRef.current) return;
+        setError(translateApiError(err, t, 'addBook.searchError'));
+      } finally {
+        if (requestId === searchRequestIdRef.current) {
+          setIsSearching(false);
+        }
+      }
+    },
+    [t]
+  );
+
   useEffect(() => {
     if (!isOpen || step !== 'select' || activeTab !== 'search') return;
 
@@ -192,12 +195,12 @@ export default function AddBookModal({
 
   async function processFile(file: File) {
     if (!file.type.startsWith('image/')) {
-      setError('Please select an image file (JPEG, PNG, WebP, or HEIC).');
+      setError(t('addBook.invalidImageType'));
       return;
     }
 
     if (file.size > 10 * 1024 * 1024) {
-      setError('Image is too large. Maximum size is 10 MB.');
+      setError(t('addBook.imageTooLarge'));
       return;
     }
 
@@ -216,7 +219,7 @@ export default function AddBookModal({
         title: book.title || '',
         author: book.author || '',
         isbn: book.isbn || '',
-        genre: book.genre || '',
+        genre: translateGenre(book.genre, i18n.language) || '',
         coverUrl: book.coverUrl || '',
         description: book.description || '',
       });
@@ -224,13 +227,7 @@ export default function AddBookModal({
       setReviewSource('scan');
       setStep('review');
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError(
-          'Could not recognize this cover photo. You can retry, search by title, or enter details manually.'
-        );
-      }
+      setError(translateApiError(err, t, 'addBook.recognizeFallbackError'));
     } finally {
       setIsRecognizing(false);
     }
@@ -266,7 +263,7 @@ export default function AddBookModal({
       title: result.title || '',
       author: result.author || '',
       isbn: result.isbn || '',
-      genre: result.genre || '',
+      genre: translateGenre(result.genre, i18n.language) || '',
       coverUrl: result.coverUrl || '',
       description: result.description || '',
     });
@@ -283,11 +280,11 @@ export default function AddBookModal({
     const author = form.author.trim();
 
     if (!title) {
-      setError('Book title is required.');
+      setError(t('addBook.titleRequired'));
       return;
     }
     if (!author) {
-      setError('Author name is required.');
+      setError(t('addBook.authorRequired'));
       return;
     }
 
@@ -304,11 +301,7 @@ export default function AddBookModal({
       onBookAdded(book);
       onClose();
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('Failed to save the book. Please try again.');
-      }
+      setError(translateApiError(err, t, 'addBook.saveError'));
     } finally {
       setIsSaving(false);
     }
@@ -334,19 +327,21 @@ export default function AddBookModal({
               id="add-book-modal-title"
               className="text-lg font-bold text-slate-900"
             >
-              {step === 'select' ? 'Add Book to Library' : 'Review Book Details'}
+              {step === 'select'
+                ? t('addBook.titleSelect')
+                : t('addBook.titleReview')}
             </h2>
             <p className="text-xs text-slate-500">
               {step === 'select'
-                ? 'Scan a cover photo with AI or search by title, author, or ISBN'
-                : 'Verify or edit the details before saving to your shelf'}
+                ? t('addBook.subtitleSelect')
+                : t('addBook.subtitleReview')}
             </p>
           </div>
           <button
             type="button"
             disabled={isRecognizing || isSaving}
             onClick={onClose}
-            aria-label="Close modal"
+            aria-label={t('addBook.closeAria')}
             className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
           >
             <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
@@ -359,7 +354,7 @@ export default function AddBookModal({
           </button>
         </div>
 
-        {/* Mode Tabs (visible in select step) */}
+        {/* Mode Tabs */}
         {step === 'select' && (
           <div className="border-b border-slate-200 bg-slate-50/70 px-6 pt-3">
             <div role="tablist" className="flex gap-2">
@@ -396,7 +391,7 @@ export default function AddBookModal({
                     d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"
                   />
                 </svg>
-                Scan Cover
+                {t('addBook.tabScan')}
               </button>
 
               <button
@@ -427,7 +422,7 @@ export default function AddBookModal({
                     d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z"
                   />
                 </svg>
-                Search Book
+                {t('addBook.tabSearch')}
               </button>
             </div>
           </div>
@@ -480,18 +475,17 @@ export default function AddBookModal({
                     {previewUrl && (
                       <img
                         src={previewUrl}
-                        alt="Uploaded cover preview"
+                        alt=""
                         className="h-36 w-28 rounded-lg object-cover shadow-md ring-1 ring-slate-200"
                       />
                     )}
                     <div className="h-8 w-8 animate-spin rounded-full border-4 border-indigo-200 border-t-indigo-600" />
                     <div>
                       <p className="text-sm font-semibold text-slate-900">
-                        Scanning cover photo...
+                        {t('addBook.scanningTitle')}
                       </p>
                       <p className="mt-1 text-xs text-slate-500">
-                        Reading title &amp; author with Gemini Vision and
-                        fetching book details
+                        {t('addBook.scanningSubtitle')}
                       </p>
                     </div>
                   </div>
@@ -500,7 +494,7 @@ export default function AddBookModal({
                     {previewUrl ? (
                       <img
                         src={previewUrl}
-                        alt="Selected cover preview"
+                        alt=""
                         className="mb-4 h-36 w-28 rounded-lg object-cover shadow-md ring-1 ring-slate-200"
                       />
                     ) : (
@@ -527,10 +521,10 @@ export default function AddBookModal({
                     )}
 
                     <p className="text-sm font-semibold text-slate-900">
-                      Drop a book cover photo here
+                      {t('addBook.dropTitle')}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      JPEG, PNG, WebP, or HEIC up to 10 MB
+                      {t('addBook.dropSubtitle')}
                     </p>
 
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
@@ -539,14 +533,14 @@ export default function AddBookModal({
                         onClick={() => fileInputRef.current?.click()}
                         className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
                       >
-                        Upload Photo
+                        {t('addBook.uploadPhoto')}
                       </button>
                       <button
                         type="button"
                         onClick={() => cameraInputRef.current?.click()}
                         className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
                       >
-                        Take Photo
+                        {t('addBook.takePhoto')}
                       </button>
                     </div>
                   </>
@@ -566,7 +560,7 @@ export default function AddBookModal({
                     }}
                     className="text-xs font-medium text-slate-500 underline-offset-4 hover:text-indigo-600 hover:underline"
                   >
-                    Or enter book details manually
+                    {t('addBook.enterManually')}
                   </button>
                 </div>
               )}
@@ -579,17 +573,18 @@ export default function AddBookModal({
                 <input
                   ref={searchInputRef}
                   type="search"
+                  dir={searchQuery ? 'auto' : undefined}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search by title, author, or ISBN..."
-                  className="block flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                  placeholder={t('addBook.searchPlaceholder')}
+                  className="block flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-start text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                 />
                 <button
                   type="submit"
                   disabled={isSearching || !searchQuery.trim()}
                   className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {isSearching ? 'Searching...' : 'Search'}
+                  {isSearching ? t('common.searching') : t('common.search')}
                 </button>
               </form>
 
@@ -613,10 +608,10 @@ export default function AddBookModal({
                 ) : searchResults.length > 0 ? (
                   <>
                     <p className="mb-3 text-xs font-medium text-slate-500">
-                      Showing {searchResults.length}{' '}
-                      {searchResults.length === 1 ? 'result' : 'results'} for
-                      &ldquo;{lastSearchedQuery}&rdquo; — click a book to
-                      pre-fill details
+                      {t('addBook.resultsSummary', {
+                        count: searchResults.length,
+                        query: lastSearchedQuery,
+                      })}
                     </p>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       {searchResults.map((result, idx) => {
@@ -629,13 +624,13 @@ export default function AddBookModal({
                             key={`${result.isbn ?? result.title}-${idx}`}
                             type="button"
                             onClick={() => handleSelectSearchResult(result)}
-                            className="group flex gap-3.5 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:border-indigo-400 hover:bg-indigo-50/30 hover:shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            className="group flex gap-3.5 rounded-xl border border-slate-200 bg-white p-3 text-start transition hover:border-indigo-400 hover:bg-indigo-50/30 hover:shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           >
                             <div className="h-24 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
                               {showCover ? (
                                 <img
                                   src={result.coverUrl!}
-                                  alt={`Cover of ${result.title}`}
+                                  alt={result.title}
                                   onError={() =>
                                     setBrokenResultImages((prev) => {
                                       const next = new Set(prev);
@@ -647,7 +642,7 @@ export default function AddBookModal({
                                 />
                               ) : (
                                 <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-indigo-500 to-slate-800 p-1.5 text-center text-[10px] font-semibold leading-tight text-white">
-                                  <span className="line-clamp-3">
+                                  <span className="line-clamp-3" dir="auto">
                                     {result.title}
                                   </span>
                                 </div>
@@ -655,20 +650,32 @@ export default function AddBookModal({
                             </div>
 
                             <div className="flex min-w-0 flex-1 flex-col">
-                              <p className="line-clamp-2 text-sm font-semibold text-slate-900 group-hover:text-indigo-700">
+                              <p
+                                className="line-clamp-2 text-sm font-semibold text-slate-900 group-hover:text-indigo-700"
+                                dir="auto"
+                              >
                                 {result.title}
                               </p>
-                              <p className="mt-0.5 line-clamp-1 text-xs text-slate-600">
+                              <p
+                                className="mt-0.5 line-clamp-1 text-xs text-slate-600"
+                                dir="auto"
+                              >
                                 {result.author}
                               </p>
                               <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2">
                                 {result.genre && (
-                                  <span className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
-                                    {result.genre}
+                                  <span
+                                    className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
+                                    dir="auto"
+                                  >
+                                    {translateGenre(result.genre, i18n.language)}
                                   </span>
                                 )}
                                 {result.isbn && (
-                                  <span className="text-[11px] text-slate-400">
+                                  <span
+                                    className="text-[11px] text-slate-400"
+                                    dir="ltr"
+                                  >
                                     {result.isbn}
                                   </span>
                                 )}
@@ -682,11 +689,12 @@ export default function AddBookModal({
                 ) : hasSearched ? (
                   <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-10 text-center">
                     <p className="text-sm font-semibold text-slate-800">
-                      No books found for &ldquo;{lastSearchedQuery}&rdquo;
+                      {t('addBook.noResultsTitle', {
+                        query: lastSearchedQuery,
+                      })}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Try a different title, author, or ISBN, or enter the book
-                      details manually.
+                      {t('addBook.noResultsSubtitle')}
                     </p>
                     <button
                       type="button"
@@ -701,7 +709,7 @@ export default function AddBookModal({
                       }}
                       className="mt-4 text-xs font-semibold text-indigo-600 hover:text-indigo-500"
                     >
-                      Enter details manually
+                      {t('addBook.enterManuallyShort')}
                     </button>
                   </div>
                 ) : (
@@ -722,11 +730,10 @@ export default function AddBookModal({
                       </svg>
                     </div>
                     <p className="text-sm font-semibold text-slate-900">
-                      Find any book in seconds
+                      {t('addBook.searchPromptTitle')}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Type a title (e.g. &ldquo;Dune&rdquo;), author, or
-                      10/13-digit ISBN to pick from matching editions.
+                      {t('addBook.searchPromptSubtitle')}
                     </p>
                   </div>
                 )}
@@ -744,7 +751,7 @@ export default function AddBookModal({
                       }}
                       className="text-xs font-medium text-slate-500 underline-offset-4 hover:text-indigo-600 hover:underline"
                     >
-                      Or enter book details manually
+                      {t('addBook.enterManually')}
                     </button>
                   </div>
                 )}
@@ -767,15 +774,22 @@ export default function AddBookModal({
                   }`}
                 >
                   {recognitionInfo.enriched
-                    ? `Matched "${recognitionInfo.recognized.title || recognitionInfo.title}" and enriched details automatically. Review or edit below before saving.`
-                    : `Detected "${recognitionInfo.recognized.title || 'book'}" from the cover, but no extra catalog metadata was found. You can fill in any missing fields below.`}
+                    ? t('addBook.scanMatchedEnriched', {
+                        title:
+                          recognitionInfo.recognized.title ||
+                          recognitionInfo.title,
+                      })
+                    : t('addBook.scanMatchedBasic', {
+                        title:
+                          recognitionInfo.recognized.title ||
+                          recognitionInfo.title,
+                      })}
                 </div>
               )}
 
               {reviewSource === 'search' && (
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-800">
-                  Auto-filled from search results. Review or edit any details
-                  below before saving to your library.
+                  {t('addBook.searchSelectedBanner')}
                 </div>
               )}
 
@@ -786,19 +800,19 @@ export default function AddBookModal({
                     {form.coverUrl && !coverPreviewError ? (
                       <img
                         src={form.coverUrl}
-                        alt="Book cover preview"
+                        alt={form.title || ''}
                         onError={() => setCoverPreviewError(true)}
                         className="h-full w-full object-cover"
                       />
                     ) : reviewSource === 'scan' && previewUrl ? (
                       <img
                         src={previewUrl}
-                        alt="Uploaded cover preview"
+                        alt=""
                         className="h-full w-full object-cover opacity-80"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center p-3 text-center text-xs text-slate-400">
-                        No cover preview
+                        {t('addBook.noCoverPreview')}
                       </div>
                     )}
                   </div>
@@ -816,8 +830,8 @@ export default function AddBookModal({
                     className="mt-2.5 text-xs font-medium text-indigo-600 hover:text-indigo-500"
                   >
                     {reviewSource === 'search'
-                      ? 'Back to search results'
-                      : 'Scan or search another'}
+                      ? t('addBook.backToSearch')
+                      : t('addBook.scanOrSearchAnother')}
                   </button>
                 </div>
 
@@ -828,17 +842,18 @@ export default function AddBookModal({
                       htmlFor="book-title"
                       className="block text-xs font-semibold uppercase tracking-wide text-slate-600"
                     >
-                      Title *
+                      {t('addBook.fieldTitle')}
                     </label>
                     <input
                       id="book-title"
                       type="text"
+                      dir={form.title ? 'auto' : undefined}
                       required
                       value={form.title}
                       onChange={(e) =>
                         setForm((prev) => ({ ...prev, title: e.target.value }))
                       }
-                      placeholder="e.g. Dune"
+                      placeholder={t('addBook.fieldTitlePlaceholder')}
                       className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                     />
                   </div>
@@ -848,17 +863,18 @@ export default function AddBookModal({
                       htmlFor="book-author"
                       className="block text-xs font-semibold uppercase tracking-wide text-slate-600"
                     >
-                      Author *
+                      {t('addBook.fieldAuthor')}
                     </label>
                     <input
                       id="book-author"
                       type="text"
+                      dir={form.author ? 'auto' : undefined}
                       required
                       value={form.author}
                       onChange={(e) =>
                         setForm((prev) => ({ ...prev, author: e.target.value }))
                       }
-                      placeholder="e.g. Frank Herbert"
+                      placeholder={t('addBook.fieldAuthorPlaceholder')}
                       className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                     />
                   </div>
@@ -869,11 +885,12 @@ export default function AddBookModal({
                         htmlFor="book-genre"
                         className="block text-xs font-semibold uppercase tracking-wide text-slate-600"
                       >
-                        Genre
+                        {t('addBook.fieldGenre')}
                       </label>
                       <input
                         id="book-genre"
                         type="text"
+                        dir={form.genre ? 'auto' : undefined}
                         value={form.genre}
                         onChange={(e) =>
                           setForm((prev) => ({
@@ -881,7 +898,7 @@ export default function AddBookModal({
                             genre: e.target.value,
                           }))
                         }
-                        placeholder="e.g. Science Fiction"
+                        placeholder={t('addBook.fieldGenrePlaceholder')}
                         className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                       />
                     </div>
@@ -891,16 +908,17 @@ export default function AddBookModal({
                         htmlFor="book-isbn"
                         className="block text-xs font-semibold uppercase tracking-wide text-slate-600"
                       >
-                        ISBN
+                        {t('addBook.fieldIsbn')}
                       </label>
                       <input
                         id="book-isbn"
                         type="text"
+                        dir="ltr"
                         value={form.isbn}
                         onChange={(e) =>
                           setForm((prev) => ({ ...prev, isbn: e.target.value }))
                         }
-                        placeholder="e.g. 9780441172719"
+                        placeholder={t('addBook.fieldIsbnPlaceholder')}
                         className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                       />
                     </div>
@@ -911,11 +929,12 @@ export default function AddBookModal({
                       htmlFor="book-cover-url"
                       className="block text-xs font-semibold uppercase tracking-wide text-slate-600"
                     >
-                      Cover Image URL
+                      {t('addBook.fieldCoverUrl')}
                     </label>
                     <input
                       id="book-cover-url"
                       type="url"
+                      dir="ltr"
                       value={form.coverUrl}
                       onChange={(e) => {
                         setCoverPreviewError(false);
@@ -924,7 +943,7 @@ export default function AddBookModal({
                           coverUrl: e.target.value,
                         }));
                       }}
-                      placeholder="https://..."
+                      placeholder={t('addBook.fieldCoverUrlPlaceholder')}
                       className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                     />
                   </div>
@@ -936,11 +955,12 @@ export default function AddBookModal({
                   htmlFor="book-description"
                   className="block text-xs font-semibold uppercase tracking-wide text-slate-600"
                 >
-                  Description
+                  {t('addBook.fieldDescription')}
                 </label>
                 <textarea
                   id="book-description"
                   rows={3}
+                  dir={form.description ? 'auto' : undefined}
                   value={form.description}
                   onChange={(e) =>
                     setForm((prev) => ({
@@ -948,7 +968,7 @@ export default function AddBookModal({
                       description: e.target.value,
                     }))
                   }
-                  placeholder="Short synopsis or notes about this book..."
+                  placeholder={t('addBook.fieldDescriptionPlaceholder')}
                   className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                 />
               </div>
@@ -965,7 +985,7 @@ export default function AddBookModal({
               onClick={onClose}
               className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
@@ -973,7 +993,7 @@ export default function AddBookModal({
               disabled={isSaving}
               className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSaving ? 'Saving...' : 'Save to Library'}
+              {isSaving ? t('addBook.savingButton') : t('addBook.saveButton')}
             </button>
           </div>
         )}

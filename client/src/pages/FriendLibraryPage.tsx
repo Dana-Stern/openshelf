@@ -1,27 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router-dom';
 import BookCard from '../components/BookCard';
 import Navbar from '../components/Navbar';
-import { ApiError, borrowsApi, friendsApi } from '../lib/api';
+import { translateApiError } from '../i18n/translateError';
+import { borrowsApi, friendsApi } from '../lib/api';
 import type { User } from '../types/auth';
 import type { Book, BookStatus } from '../types/book';
 import { groupBooks, type BookGroup } from '../utils/groupBooks';
-
-function getUnavailableLabel(group: BookGroup): string {
-  if (group.requestedCopies.length > 0 && group.borrowedCopies.length === 0) {
-    return 'Requested';
-  }
-  if (group.borrowedCopies.length > 0 && group.requestedCopies.length === 0) {
-    return 'Currently Borrowed';
-  }
-  if (group.returnPendingCopies.length > 0) {
-    return 'Return Pending';
-  }
-  return 'Currently Unavailable';
-}
+import { translateGenre } from '../utils/translateGenre';
 
 export default function FriendLibraryPage() {
   const { friendId } = useParams<{ friendId: string }>();
+  const { t, i18n } = useTranslation();
+  const isRtl = i18n.language.startsWith('he');
+  const backArrow = isRtl ? '→' : '←';
+  const forwardArrow = isRtl ? '←' : '→';
 
   const [friend, setFriend] = useState<User | null>(null);
   const [books, setBooks] = useState<Book[]>([]);
@@ -37,7 +31,7 @@ export default function FriendLibraryPage() {
 
   const loadLibrary = useCallback(async () => {
     if (!friendId) {
-      setError('Invalid friend link.');
+      setError(t('friendLibrary.invalidLink'));
       setIsLoading(false);
       return;
     }
@@ -49,19 +43,28 @@ export default function FriendLibraryPage() {
       setFriend(data.friend);
       setBooks(data.books);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError("Could not load this friend's library. Please try again.");
-      }
+      setError(translateApiError(err, t, 'friendLibrary.loadError'));
     } finally {
       setIsLoading(false);
     }
-  }, [friendId]);
+  }, [friendId, t]);
 
   useEffect(() => {
     void loadLibrary();
   }, [loadLibrary]);
+
+  function getUnavailableLabel(group: BookGroup): string {
+    if (group.requestedCopies.length > 0 && group.borrowedCopies.length === 0) {
+      return t('friendLibrary.unavailableRequested');
+    }
+    if (group.borrowedCopies.length > 0 && group.requestedCopies.length === 0) {
+      return t('friendLibrary.unavailableBorrowed');
+    }
+    if (group.returnPendingCopies.length > 0) {
+      return t('friendLibrary.unavailableReturnPending');
+    }
+    return t('friendLibrary.unavailableGeneric');
+  }
 
   async function handleRequestBorrowGroup(group: BookGroup) {
     const availableCopy = group.availableCopies[0];
@@ -83,14 +86,12 @@ export default function FriendLibraryPage() {
         )
       );
       setActionSuccess(
-        `Borrow request sent for "${group.representative.title}". Track it in Loans & Requests.`
+        t('friendLibrary.borrowRequestedSuccess', {
+          title: group.representative.title,
+        })
       );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setActionError(err.message);
-      } else {
-        setActionError('Could not send borrow request. Please try again.');
-      }
+      setActionError(translateApiError(err, t, 'friendLibrary.borrowError'));
     } finally {
       setRequestingKeys((prev) => {
         const next = new Set(prev);
@@ -115,15 +116,17 @@ export default function FriendLibraryPage() {
         statusFilter === 'ALL' || book.status === statusFilter;
       if (!matchesStatus) return false;
       if (!query) return true;
+      const localizedGenre = translateGenre(book.genre, i18n.language);
       return (
         book.title.toLowerCase().includes(query) ||
         book.author.toLowerCase().includes(query) ||
         (book.genre?.toLowerCase().includes(query) ?? false) ||
+        (localizedGenre?.toLowerCase().includes(query) ?? false) ||
         (book.isbn?.toLowerCase().includes(query) ?? false)
       );
     });
     return groupBooks(matchingCopies);
-  }, [books, searchQuery, statusFilter]);
+  }, [books, searchQuery, statusFilter, i18n.language]);
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -135,7 +138,7 @@ export default function FriendLibraryPage() {
             to="/friends"
             className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500"
           >
-            &larr; Back to Friends
+            {backArrow} {t('friendLibrary.backToFriends')}
           </Link>
         </div>
 
@@ -170,13 +173,13 @@ export default function FriendLibraryPage() {
                 onClick={() => void loadLibrary()}
                 className="rounded-lg bg-white px-4 py-2 text-xs font-semibold text-red-700 ring-1 ring-red-200 hover:bg-red-50"
               >
-                Retry
+                {t('common.retry')}
               </button>
               <Link
                 to="/friends"
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
               >
-                Return to Friends
+                {t('friendLibrary.returnToFriends')}
               </Link>
             </div>
           </div>
@@ -186,13 +189,13 @@ export default function FriendLibraryPage() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                  {friend?.name}&apos;s Library
+                  {t('friendLibrary.title', { name: friend?.name ?? '' })}
                 </h1>
                 <p className="mt-1 text-sm text-slate-600">
-                  {friend?.email} &middot; {books.length}{' '}
-                  {books.length === 1 ? 'book' : 'books'}
+                  <span dir="ltr">{friend?.email}</span> &middot;{' '}
+                  {t('friendLibrary.bookCount', { count: books.length })}
                   {fullGroupByKey.size !== books.length
-                    ? ` (${fullGroupByKey.size} unique ${fullGroupByKey.size === 1 ? 'title' : 'titles'})`
+                    ? ` ${t('library.uniqueTitles', { count: fullGroupByKey.size })}`
                     : ''}
                 </p>
               </div>
@@ -209,7 +212,7 @@ export default function FriendLibraryPage() {
                   onClick={() => setActionError(null)}
                   className="text-xs font-semibold underline hover:text-red-800"
                 >
-                  Dismiss
+                  {t('common.dismiss')}
                 </button>
               </div>
             )}
@@ -221,7 +224,7 @@ export default function FriendLibraryPage() {
                   to="/loans?tab=borrowed"
                   className="text-xs font-semibold underline hover:text-emerald-900"
                 >
-                  View Loans &amp; Requests &rarr;
+                  {t('friendLibrary.viewLoans')} {forwardArrow}
                 </Link>
               </div>
             )}
@@ -232,26 +235,29 @@ export default function FriendLibraryPage() {
                 <div className="relative flex-1">
                   <input
                     type="search"
+                    dir={searchQuery ? 'auto' : undefined}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter books by title, author, genre, or ISBN..."
-                    className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-4 pr-4 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                    placeholder={t('friendLibrary.filterPlaceholder')}
+                    className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 ps-4 pe-4 text-start text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
 
                 <select
-                  aria-label="Filter by availability status"
+                  aria-label={t('friendLibrary.filterAria')}
                   value={statusFilter}
                   onChange={(e) =>
                     setStatusFilter(e.target.value as 'ALL' | BookStatus)
                   }
                   className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-700 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                 >
-                  <option value="ALL">All statuses</option>
-                  <option value="AVAILABLE">Available</option>
-                  <option value="REQUESTED">Requested</option>
-                  <option value="BORROWED">Borrowed</option>
-                  <option value="RETURN_PENDING">Return Pending</option>
+                  <option value="ALL">{t('friendLibrary.allStatuses')}</option>
+                  <option value="AVAILABLE">{t('status.AVAILABLE')}</option>
+                  <option value="REQUESTED">{t('status.REQUESTED')}</option>
+                  <option value="BORROWED">{t('status.BORROWED')}</option>
+                  <option value="RETURN_PENDING">
+                    {t('status.RETURN_PENDING')}
+                  </option>
                 </select>
               </div>
             )}
@@ -261,16 +267,18 @@ export default function FriendLibraryPage() {
               {books.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
                   <p className="text-base font-semibold text-slate-800">
-                    {friend?.name} hasn&apos;t added any books yet
+                    {t('friendLibrary.emptyTitle', {
+                      name: friend?.name ?? '',
+                    })}
                   </p>
                   <p className="mt-1 text-sm text-slate-500">
-                    Check back later once they start cataloging their shelf.
+                    {t('friendLibrary.emptySubtitle')}
                   </p>
                 </div>
               ) : filteredGroups.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center">
                   <p className="text-sm font-medium text-slate-700">
-                    No books match your search or filter.
+                    {t('friendLibrary.noMatches')}
                   </p>
                   <button
                     type="button"
@@ -280,7 +288,7 @@ export default function FriendLibraryPage() {
                     }}
                     className="mt-3 text-sm font-semibold text-indigo-600 hover:text-indigo-500"
                   >
-                    Clear filters
+                    {t('friendLibrary.clearFilters')}
                   </button>
                 </div>
               ) : (
@@ -293,7 +301,9 @@ export default function FriendLibraryPage() {
 
                     const secondaryBadge = isMultiCopy ? (
                       <span className="inline-flex items-center rounded-full bg-slate-900/90 px-2.5 py-0.5 text-xs font-semibold text-white">
-                        {fullGroup.totalCopies} copies
+                        {t('bookCard.copiesCount', {
+                          count: fullGroup.totalCopies,
+                        })}
                       </span>
                     ) : undefined;
 
@@ -307,7 +317,10 @@ export default function FriendLibraryPage() {
                               : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
                         }`}
                       >
-                        {availCount}/{fullGroup.totalCopies} available
+                        {t('bookCard.availableRatio', {
+                          available: availCount,
+                          total: fullGroup.totalCopies,
+                        })}
                       </span>
                     ) : undefined;
 
@@ -328,8 +341,8 @@ export default function FriendLibraryPage() {
                               className="w-full rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
                             >
                               {isRequesting
-                                ? 'Requesting...'
-                                : 'Request to Borrow'}
+                                ? t('friendLibrary.requesting')
+                                : t('friendLibrary.requestToBorrow')}
                             </button>
                           ) : (
                             <button

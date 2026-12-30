@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import LanguageSwitcher from '../components/LanguageSwitcher';
 import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../lib/api';
+import { translateApiError } from '../i18n/translateError';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -13,6 +15,7 @@ export default function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const { t } = useTranslation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,20 +26,21 @@ export default function LoginPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const redirectTo = (location.state as LocationState | null)?.from?.pathname || '/';
+  const redirectTo =
+    (location.state as LocationState | null)?.from?.pathname || '/';
 
   function validate(): boolean {
     const errors: { email?: string; password?: string } = {};
     const trimmedEmail = email.trim();
 
     if (!trimmedEmail) {
-      errors.email = 'Email is required.';
+      errors.email = t('auth.validation.emailRequired');
     } else if (!EMAIL_REGEX.test(trimmedEmail)) {
-      errors.email = 'Please enter a valid email address.';
+      errors.email = t('auth.validation.emailInvalid');
     }
 
     if (!password) {
-      errors.password = 'Password is required.';
+      errors.password = t('auth.validation.passwordRequired');
     }
 
     setFieldErrors(errors);
@@ -56,25 +60,25 @@ export default function LoginPage() {
       await login({ email: email.trim(), password });
       navigate(redirectTo, { replace: true });
     } catch (err) {
-      if (err instanceof ApiError) {
-        setFormError(err.message);
-      } else {
-        setFormError('Unable to sign in right now. Please try again.');
-      }
+      setFormError(translateApiError(err, t, 'auth.login.genericError'));
     } finally {
       setIsSubmitting(false);
     }
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-12">
-      <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-sm border border-slate-200">
+    <main className="relative min-h-screen flex items-center justify-center bg-slate-50 px-4 py-12">
+      <div className="absolute end-4 top-4">
+        <LanguageSwitcher />
+      </div>
+
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         <div className="text-center">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Welcome back to OpenShelf
+            {t('auth.login.title')}
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Sign in to access your home library
+            {t('auth.login.subtitle')}
           </p>
         </div>
 
@@ -93,12 +97,13 @@ export default function LoginPage() {
               htmlFor="email"
               className="block text-sm font-medium text-slate-700"
             >
-              Email
+              {t('auth.login.emailLabel')}
             </label>
             <input
               id="email"
               name="email"
               type="email"
+              dir="ltr"
               autoComplete="email"
               value={email}
               onChange={(e) => {
@@ -107,7 +112,7 @@ export default function LoginPage() {
                   setFieldErrors((prev) => ({ ...prev, email: undefined }));
                 }
               }}
-              placeholder="you@example.com"
+              placeholder={t('auth.login.emailPlaceholder')}
               className={`mt-1.5 block w-full rounded-lg border px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                 fieldErrors.email
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
@@ -124,7 +129,7 @@ export default function LoginPage() {
               htmlFor="password"
               className="block text-sm font-medium text-slate-700"
             >
-              Password
+              {t('auth.login.passwordLabel')}
             </label>
             <input
               id="password"
@@ -138,7 +143,7 @@ export default function LoginPage() {
                   setFieldErrors((prev) => ({ ...prev, password: undefined }));
                 }
               }}
-              placeholder="Enter your password"
+              placeholder={t('auth.login.passwordPlaceholder')}
               className={`mt-1.5 block w-full rounded-lg border px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                 fieldErrors.password
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
@@ -146,7 +151,9 @@ export default function LoginPage() {
               }`}
             />
             {fieldErrors.password && (
-              <p className="mt-1 text-xs text-red-600">{fieldErrors.password}</p>
+              <p className="mt-1 text-xs text-red-600">
+                {fieldErrors.password}
+              </p>
             )}
           </div>
 
@@ -155,17 +162,17 @@ export default function LoginPage() {
             disabled={isSubmitting}
             className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isSubmitting ? 'Signing in...' : 'Sign in'}
+            {isSubmitting ? t('auth.login.submitting') : t('auth.login.submit')}
           </button>
         </form>
 
         <p className="mt-6 text-center text-sm text-slate-600">
-          Don&apos;t have an account?{' '}
+          {t('auth.login.noAccount')}{' '}
           <Link
             to="/register"
             className="font-semibold text-indigo-600 hover:text-indigo-500"
           >
-            Create one
+            {t('auth.login.createOne')}
           </Link>
         </p>
       </div>

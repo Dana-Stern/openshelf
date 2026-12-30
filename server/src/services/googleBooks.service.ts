@@ -1,3 +1,4 @@
+import { GoogleGenAI, Type } from '@google/genai';
 import { env } from '../config/env';
 import { AppError } from '../utils/errors';
 
@@ -37,6 +38,7 @@ interface OpenLibraryDoc {
   key?: string;
   title?: string;
   author_name?: string[];
+  author_key?: string[];
   isbn?: string[];
   cover_i?: number;
   subject?: string[];
@@ -53,6 +55,38 @@ interface OpenLibrarySearchResponse {
 interface OpenLibraryWorkResponse {
   description?: string | { value?: string };
   subjects?: string[];
+}
+
+interface OpenLibraryAuthorResponse {
+  alternate_names?: string[];
+  remote_ids?: {
+    wikidata?: string;
+  };
+}
+
+interface WikidataSearchResponse {
+  search?: Array<{
+    id?: string;
+    description?: string;
+  }>;
+}
+
+interface WikidataEntitiesResponse {
+  entities?: Record<
+    string,
+    {
+      labels?: {
+        he?: {
+          value?: string;
+        };
+      };
+      sitelinks?: {
+        hewiki?: {
+          title?: string;
+        };
+      };
+    }
+  >;
 }
 
 type QueryScript = 'hebrew' | 'arabic' | 'cyrillic';
@@ -81,6 +115,12 @@ const HEBREW_REGEX = /[\u0590-\u05FF]/;
 const ARABIC_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 const CYRILLIC_REGEX = /[\u0400-\u04FF]/;
 const ASCII_LATIN_SENTENCE_REGEX = /^[A-Za-z0-9\s.,;:'"?!()\-[\]–—…&/]+$/;
+const WIKIDATA_HEADERS = {
+  'User-Agent': 'OpenShelf/0.1 (Home Library App)',
+};
+
+// In-memory cache: normalized English author name or OL author key -> Hebrew name (or null)
+const hebrewAuthorCache = new Map<string, string | null>();
 
 function detectQueryLanguage(query: string): QueryLanguageInfo | null {
   if (HEBREW_REGEX.test(query)) {
@@ -133,7 +173,6 @@ function pickMatchingSentence(
     return match?.trim() || null;
   }
 
-  // Default (English / Latin / ISBN): avoid picking random non-Latin/foreign editions
   const englishMatch = sentences.find((s) =>
     ASCII_LATIN_SENTENCE_REGEX.test(s.trim())
   );
@@ -151,6 +190,274 @@ function isDescriptionCompatible(
   return true;
 }
 
+async function fetchWikidataHebrewLabels(
+  qids: string[]
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const uniqueQids = Array.from(new Set(qids.filter(Boolean)));
+  if (!uniqueQids.length) return result;
+
+  try {
+    const url = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(
+      uniqueQids.join('|')
+    )}&props=labels|sitelinks&languages=he&sitefilter=hewiki&format=json`;
+    const response = await fetch(url, {
+      headers: WIKIDATA_HEADERS,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return result;
+
+    const data = (await response.json()) as WikidataEntitiesResponse;
+    for (const qid of uniqueQids) {
+      const entity = data.entities?.[qid];
+      const rawLabel =
+        entity?.labels?.he?.value?.trim() ||
+        entity?.sitelinks?.hewiki?.title?.replace(/\s*\([^)]*\)\s*$/, '').trim();
+      if (rawLabel && HEBREW_REGEX.test(rawLabel)) {
+        result.set(qid, rawLabel);
+      }
+    }
+  } catch {
+    // Graceful fallback
+  }
+
+  return result;
+}
+
+async function transliterateAuthorsToHebrewWithGemini(
+  names: string[]
+): Promise<Map<string, string>> {
+  const resolved = new Map<string, string>();
+  if (!names.length || !env.geminiApiKey) return resolved;
+
+  try {
+    const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
+    const response = await ai.models.generateContent({
+      model: env.geminiModel,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Convert these book author or translator names into their standard Hebrew spelling (as commonly written on Hebrew book covers). Return a JSON array of objects with "original" and "hebrew". Names: ${JSON.stringify(names)}`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              original: { type: Type.STRING },
+              hebrew: { type: Type.STRING },
+            },
+            required: ['original', 'hebrew'],
+          },
+        },
+      },
+    });
+
+    const raw = (response.text ?? '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    if (!raw) return resolved;
+
+    const parsed = JSON.parse(raw) as Array<{
+      original?: string;
+      hebrew?: string;
+    }>;
+    for (const entry of parsed) {
+      const orig = entry.original?.trim();
+      const heb = entry.hebrew?.trim();
+      if (orig && heb && HEBREW_REGEX.test(heb) && !ARABIC_REGEX.test(heb)) {
+        resolved.set(orig.toLowerCase(), heb);
+      }
+    }
+  } catch {
+    // Graceful fallback to original author names
+  }
+
+  return resolved;
+}
+
+async function lookupHebrewAuthorSingle(
+  authorName: string,
+  openLibraryAuthorKey?: string
+): Promise<{ name: string | null; hadNetworkError: boolean }> {
+  const trimmed = authorName.trim();
+  if (!trimmed || trimmed === 'Unknown Author') {
+    return { name: null, hadNetworkError: false };
+  }
+  if (HEBREW_REGEX.test(trimmed)) {
+    return { name: trimmed, hadNetworkError: false };
+  }
+
+  const nameCacheKey = `name:${trimmed.toLowerCase()}`;
+  const olCacheKey = openLibraryAuthorKey ? `ol:${openLibraryAuthorKey}` : null;
+
+  if (olCacheKey && hebrewAuthorCache.has(olCacheKey)) {
+    return { name: hebrewAuthorCache.get(olCacheKey) ?? null, hadNetworkError: false };
+  }
+  if (hebrewAuthorCache.has(nameCacheKey)) {
+    return { name: hebrewAuthorCache.get(nameCacheKey) ?? null, hadNetworkError: false };
+  }
+
+  let wikidataId: string | null = null;
+  let hadNetworkError = false;
+
+  // Step 1: Fast Wikidata search by author name first (~200ms)
+  try {
+    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
+      trimmed
+    )}&language=en&limit=3&format=json`;
+    const searchRes = await fetch(searchUrl, {
+      headers: WIKIDATA_HEADERS,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (searchRes.ok) {
+      const data = (await searchRes.json()) as WikidataSearchResponse;
+      const candidates = data.search ?? [];
+      const authorCandidate =
+        candidates.find((c) =>
+          /author|writer|novelist|poet|journalist|historian|playwright|screenwriter|translator/i.test(
+            c.description ?? ''
+          )
+        ) ?? candidates[0];
+      if (authorCandidate?.id) {
+        wikidataId = authorCandidate.id;
+      }
+    }
+  } catch {
+    hadNetworkError = true;
+  }
+
+  // Step 2: If Wikidata name search didn't match, try Open Library author record
+  if (!wikidataId && openLibraryAuthorKey) {
+    try {
+      const authorRes = await fetch(
+        `https://openlibrary.org/authors/${encodeURIComponent(
+          openLibraryAuthorKey
+        )}.json`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (authorRes.ok) {
+        const authorData = (await authorRes.json()) as OpenLibraryAuthorResponse;
+        const hebAlt = authorData.alternate_names?.find(
+          (alt) => HEBREW_REGEX.test(alt) && !ARABIC_REGEX.test(alt)
+        );
+        if (hebAlt?.trim()) {
+          if (olCacheKey) hebrewAuthorCache.set(olCacheKey, hebAlt.trim());
+          hebrewAuthorCache.set(nameCacheKey, hebAlt.trim());
+          return { name: hebAlt.trim(), hadNetworkError: false };
+        }
+        if (authorData.remote_ids?.wikidata) {
+          wikidataId = authorData.remote_ids.wikidata;
+        }
+      }
+    } catch {
+      hadNetworkError = true;
+    }
+  }
+
+  // Step 3: Fetch Hebrew label / hewiki title from Wikidata
+  if (wikidataId) {
+    const labels = await fetchWikidataHebrewLabels([wikidataId]);
+    const heLabel = labels.get(wikidataId) ?? null;
+    if (heLabel) {
+      if (olCacheKey) hebrewAuthorCache.set(olCacheKey, heLabel);
+      hebrewAuthorCache.set(nameCacheKey, heLabel);
+      return { name: heLabel, hadNetworkError: false };
+    }
+  }
+
+  return { name: null, hadNetworkError };
+}
+
+async function localizeAuthorsForHebrewBooks(
+  items: Array<{ book: BookMetadata; authorKeys?: string[] }>
+): Promise<BookMetadata[]> {
+  const tasks = new Map<string, { name: string; key?: string }>();
+
+  for (const { book, authorKeys } of items) {
+    if (!HEBREW_REGEX.test(book.title)) continue;
+    if (HEBREW_REGEX.test(book.author)) continue;
+
+    const names = book.author
+      .split(',')
+      .map((n) => n.trim())
+      .filter(Boolean);
+
+    names.forEach((name, idx) => {
+      const key = authorKeys?.[idx];
+      const mapKey = `${name.toLowerCase()}|${key ?? ''}`;
+      if (!tasks.has(mapKey)) {
+        tasks.set(mapKey, { name, key });
+      }
+    });
+  }
+
+  if (tasks.size > 0) {
+    const resolvedByKey = new Map<string, string | null>();
+    const unresolvedNames = new Set<string>();
+
+    await Promise.all(
+      Array.from(tasks.entries()).map(async ([mapKey, { name, key }]) => {
+        const { name: hebrewName } = await lookupHebrewAuthorSingle(name, key);
+        resolvedByKey.set(mapKey, hebrewName);
+        if (!hebrewName && name !== 'Unknown Author' && !HEBREW_REGEX.test(name)) {
+          unresolvedNames.add(name);
+        }
+      })
+    );
+
+    // Fallback to Gemini for any names not on Hebrew Wikidata (e.g. translators or newer authors)
+    if (unresolvedNames.size > 0) {
+      const geminiMap = await transliterateAuthorsToHebrewWithGemini(
+        Array.from(unresolvedNames)
+      );
+      for (const [mapKey, { name, key }] of tasks.entries()) {
+        if (!resolvedByKey.get(mapKey)) {
+          const heb = geminiMap.get(name.toLowerCase());
+          if (heb) {
+            resolvedByKey.set(mapKey, heb);
+            hebrewAuthorCache.set(`name:${name.toLowerCase()}`, heb);
+            if (key) hebrewAuthorCache.set(`ol:${key}`, heb);
+          }
+        }
+      }
+    }
+
+    return items.map(({ book, authorKeys }) => {
+      if (!HEBREW_REGEX.test(book.title) || HEBREW_REGEX.test(book.author)) {
+        return book;
+      }
+
+      const names = book.author
+        .split(',')
+        .map((n) => n.trim())
+        .filter(Boolean);
+
+      const localizedNames = names.map((name, idx) => {
+        const key = authorKeys?.[idx];
+        const mapKey = `${name.toLowerCase()}|${key ?? ''}`;
+        return resolvedByKey.get(mapKey) ?? name;
+      });
+
+      return {
+        ...book,
+        author: localizedNames.join(', '),
+      };
+    });
+  }
+
+  return items.map((i) => i.book);
+}
+
 function normalizeCoverUrl(url?: string): string | null {
   if (!url) return null;
   return url.replace(/^http:\/\//i, 'https://');
@@ -162,6 +469,91 @@ function pickIsbn(identifiers?: GoogleBooksIndustryIdentifier[]): string | null 
   if (isbn13) return isbn13;
   const isbn10 = identifiers.find((id) => id.type === 'ISBN_10')?.identifier;
   return isbn10 ?? null;
+}
+
+const SPECIFIC_GENRE_MATCHERS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bpsychological thriller/i, label: 'Psychological Thriller' },
+  { pattern: /\bpsychological fiction\b/i, label: 'Psychological Fiction' },
+  { pattern: /\bscience fiction\b|\bsci-fi\b/i, label: 'Science Fiction' },
+  { pattern: /\bfantasy\b/i, label: 'Fantasy' },
+  { pattern: /\bthrillers?\b|\bsuspense\b/i, label: 'Thriller' },
+  { pattern: /\bmystery\b|\bdetective\b/i, label: 'Mystery' },
+  { pattern: /\btrue crime\b/i, label: 'True Crime' },
+  { pattern: /\bcrime\b/i, label: 'Crime' },
+  { pattern: /\bhorror\b/i, label: 'Horror' },
+  { pattern: /\bhistorical fiction\b/i, label: 'Historical Fiction' },
+  { pattern: /\bromance\b|\blove stories\b/i, label: 'Romance' },
+  { pattern: /\bdystopian\b/i, label: 'Dystopian' },
+  { pattern: /\bautobiography\b|\bmemoirs?\b/i, label: 'Memoir' },
+  { pattern: /\bbiography\b/i, label: 'Biography' },
+  { pattern: /\bgraphic novels?\b|\bcomics\b/i, label: 'Comics & Graphic Novels' },
+  { pattern: /\byoung adult\b/i, label: 'Young Adult Fiction' },
+  { pattern: /\bjuvenile fiction\b|\bchildren'?s fiction\b|\bchildren'?s stories\b/i, label: "Children's Fiction" },
+  { pattern: /\bhistory\b/i, label: 'History' },
+  { pattern: /\bphilosophy\b/i, label: 'Philosophy' },
+  { pattern: /\bpsychology\b/i, label: 'Psychology' },
+  { pattern: /\bself-help\b/i, label: 'Self-Help' },
+  { pattern: /\bbusiness\b|\beconomics\b/i, label: 'Business & Economics' },
+  { pattern: /\bcomputer\b|\btechnology\b/i, label: 'Technology' },
+  { pattern: /\bscience\b/i, label: 'Science' },
+  { pattern: /\bpoetry\b/i, label: 'Poetry' },
+  { pattern: /\bdrama\b/i, label: 'Drama' },
+  { pattern: /\bhumor\b|\bsatire\b/i, label: 'Humor' },
+  { pattern: /\badventure\b/i, label: 'Adventure' },
+  { pattern: /\bcooking\b|\bfood\b/i, label: 'Cooking' },
+  { pattern: /\btravel\b/i, label: 'Travel' },
+  { pattern: /\bart\b|\barchitecture\b/i, label: 'Art' },
+  { pattern: /\bmusic\b/i, label: 'Music' },
+  { pattern: /\breligion\b|\bspirituality\b/i, label: 'Religion' },
+  { pattern: /\bpolitics\b|\bpolitical science\b/i, label: 'Political Science' },
+  { pattern: /\bhealth\b|\bmedicine\b/i, label: 'Health & Fitness' },
+  { pattern: /\beducation\b/i, label: 'Education' },
+  { pattern: /\bnature\b/i, label: 'Nature' },
+  { pattern: /\bsports\b/i, label: 'Sports' },
+];
+
+const NOISE_SUBJECT_REGEX =
+  /^(?:nyt:|reading level|large type|protected daisy|accessible book|open library|new york times|in library|lending library|specimens|translations)/i;
+
+function pickBestOpenLibraryGenre(subjects?: string[]): string | null {
+  if (!subjects?.length) return null;
+
+  const cleaned = subjects
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !NOISE_SUBJECT_REGEX.test(s));
+  if (!cleaned.length) return null;
+
+  // Priority 1: Explicit literary genre match
+  for (const { pattern, label } of SPECIFIC_GENRE_MATCHERS) {
+    if (cleaned.some((s) => pattern.test(s))) {
+      return label;
+    }
+  }
+
+  // Priority 2: Strong thematic genre signals (e.g. Murder + Psychotherapy -> Psychological Thriller)
+  const joined = cleaned.join(' | ');
+  if (/\bmurder\b|\bhomicide\b|\bserial killer/i.test(joined)) {
+    if (/\bpsychotherap|\bpsychiatr|\bpsycholog/i.test(joined)) {
+      return 'Psychological Thriller';
+    }
+    return 'Thriller';
+  }
+  if (/\bwizards?\b|\bwitches?\b|\bmagic\b/i.test(joined)) {
+    return 'Fantasy';
+  }
+  if (/\bspace\b|\brobots?\b|\baliens?\b|\btime travel\b|\bimaginary place/i.test(joined)) {
+    return 'Science Fiction';
+  }
+
+  // Priority 3: Broad literary categories
+  if (cleaned.some((s) => /^short stories$/i.test(s))) return 'Short Stories';
+  if (cleaned.some((s) => /^classics?$/i.test(s))) return 'Classics';
+  if (cleaned.some((s) => /^non-?fiction$/i.test(s))) return 'Nonfiction';
+  if (cleaned.some((s) => /^fiction$/i.test(s))) return 'Fiction';
+
+  // Priority 4: First non-parenthetical subject
+  const nonEntity = cleaned.find((s) => !/\([^)]*\)/.test(s));
+  return nonEntity ?? cleaned[0] ?? null;
 }
 
 function pickOpenLibraryIsbn(isbns?: string[]): string | null {
@@ -191,22 +583,22 @@ async function queryGoogleBooks(
   maxResults = 5,
   langRestrict?: string
 ): Promise<GoogleBooksVolumeInfo[]> {
-  const params = new URLSearchParams({
-    q: query,
-    maxResults: String(maxResults),
-    printType: 'books',
-  });
+  const queryParts = [
+    `q=${encodeURIComponent(query)}`,
+    `maxResults=${encodeURIComponent(String(maxResults))}`,
+    'printType=books',
+  ];
 
   if (langRestrict) {
-    params.set('langRestrict', langRestrict);
+    queryParts.push(`langRestrict=${encodeURIComponent(langRestrict)}`);
   }
 
   if (env.googleBooksApiKey) {
-    params.set('key', env.googleBooksApiKey);
+    queryParts.push(`key=${encodeURIComponent(env.googleBooksApiKey)}`);
   }
 
   const response = await fetch(
-    `https://www.googleapis.com/books/v1/volumes?${params.toString()}`
+    `https://www.googleapis.com/books/v1/volumes?${queryParts.join('&')}`
   );
 
   if (!response.ok) {
@@ -251,7 +643,7 @@ async function searchOpenLibrary(
     q: query,
     limit: String(limit),
     fields:
-      'key,title,author_name,isbn,cover_i,subject,first_sentence,editions,editions.title,editions.language,editions.cover_i,editions.isbn',
+      'key,title,author_name,author_key,isbn,cover_i,subject,first_sentence,editions,editions.title,editions.language,editions.cover_i,editions.isbn',
   });
 
   if (langInfo) {
@@ -267,7 +659,7 @@ async function searchOpenLibrary(
   }
 
   const data = (await response.json()) as OpenLibrarySearchResponse;
-  const results: BookMetadata[] = [];
+  const items: Array<{ book: BookMetadata; authorKeys?: string[] }> = [];
   const usedEditionTitles = new Set<string>();
 
   for (const doc of data.docs ?? []) {
@@ -302,17 +694,20 @@ async function searchOpenLibrary(
       ? `https://covers.openlibrary.org/b/id/${coverId}-L.jpg`
       : null;
 
-    results.push({
-      title,
-      author: doc.author_name?.join(', ').trim() || 'Unknown Author',
-      isbn,
-      coverUrl,
-      genre: doc.subject?.[0]?.trim() || null,
-      description: pickMatchingSentence(doc.first_sentence, langInfo),
+    items.push({
+      book: {
+        title,
+        author: doc.author_name?.join(', ').trim() || 'Unknown Author',
+        isbn,
+        coverUrl,
+        genre: pickBestOpenLibraryGenre(doc.subject),
+        description: pickMatchingSentence(doc.first_sentence, langInfo),
+      },
+      authorKeys: doc.author_key,
     });
   }
 
-  return results;
+  return localizeAuthorsForHebrewBooks(items);
 }
 
 async function enrichFromOpenLibrary(
@@ -323,7 +718,7 @@ async function enrichFromOpenLibrary(
   const params = new URLSearchParams({
     limit: '5',
     fields:
-      'key,title,author_name,isbn,cover_i,subject,first_sentence,editions,editions.title,editions.language,editions.cover_i,editions.isbn',
+      'key,title,author_name,author_key,isbn,cover_i,subject,first_sentence,editions,editions.title,editions.language,editions.cover_i,editions.isbn',
   });
 
   if (extractedTitle) params.set('title', extractedTitle);
@@ -362,7 +757,7 @@ async function enrichFromOpenLibrary(
     best.first_sentence,
     langInfo
   );
-  let genre: string | null = best.subject?.[0]?.trim() || null;
+  let genre: string | null = pickBestOpenLibraryGenre(best.subject);
 
   if (best.key) {
     try {
@@ -383,7 +778,7 @@ async function enrichFromOpenLibrary(
           description = workDescription;
         }
         if (!genre && work.subjects?.length) {
-          genre = work.subjects[0].trim();
+          genre = pickBestOpenLibraryGenre(work.subjects);
         }
       }
     } catch {
@@ -391,13 +786,24 @@ async function enrichFromOpenLibrary(
     }
   }
 
-  return {
+  const baseBook: BookMetadata = {
     title: matchingEdition?.title?.trim() || best.title?.trim() || extractedTitle,
-    author: best.author_name?.join(', ').trim() || extractedAuthor,
+    author:
+      (HEBREW_REGEX.test(extractedAuthor) ? extractedAuthor : null) ||
+      best.author_name?.join(', ').trim() ||
+      extractedAuthor,
     isbn,
     coverUrl,
     genre,
     description,
+  };
+
+  const [localized] = await localizeAuthorsForHebrewBooks([
+    { book: baseBook, authorKeys: best.author_key },
+  ]);
+
+  return {
+    ...localized,
     enriched: true,
   };
 }
@@ -429,10 +835,12 @@ export async function searchBooks(
     if (!volumes.length && langInfo) {
       volumes = await queryGoogleBooks(googleQuery, limit);
     }
-    return volumes
+    const mapped = volumes
       .map(mapVolumeToBookMetadata)
       .filter((item): item is BookMetadata => Boolean(item))
       .slice(0, limit);
+
+    return localizeAuthorsForHebrewBooks(mapped.map((book) => ({ book })));
   } catch (err) {
     console.warn('Google Books search failed; trying Open Library fallback:', err);
   }
@@ -483,15 +891,26 @@ export async function enrichBookFromGoogleBooks(
       const volumes = await queryGoogleBooks(query, 5, langInfo?.googleLang);
       const match = pickBestVolume(volumes);
       if (match) {
-        return {
+        const baseBook: BookMetadata = {
           title: match.title?.trim() || extractedTitle,
-          author: match.authors?.join(', ').trim() || extractedAuthor,
+          author:
+            (HEBREW_REGEX.test(extractedAuthor) ? extractedAuthor : null) ||
+            match.authors?.join(', ').trim() ||
+            extractedAuthor,
           isbn: pickIsbn(match.industryIdentifiers),
           coverUrl: normalizeCoverUrl(
             match.imageLinks?.thumbnail ?? match.imageLinks?.smallThumbnail
           ),
           genre: match.categories?.[0]?.trim() || null,
           description: match.description?.trim() || null,
+        };
+
+        const [localized] = await localizeAuthorsForHebrewBooks([
+          { book: baseBook },
+        ]);
+
+        return {
+          ...localized,
           enriched: true,
         };
       }

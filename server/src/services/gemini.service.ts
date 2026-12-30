@@ -52,6 +52,7 @@ export async function extractBookFromCoverImage(
             {
               text: [
                 'Examine this book cover photo and extract the book title and author.',
+                'CRITICAL: Extract the title and author in the EXACT original language and script printed on the book cover (for example, if the cover is in Hebrew, output Hebrew text; if in English, output English text). Do NOT translate the title or author into another language.',
                 'Return ONLY a JSON object with string fields "title" and "author".',
                 'If the subtitle is clearly part of the cover, you may include it or just return the main title.',
                 'If multiple authors are shown, separate them with a comma.',

@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
+import LanguageSwitcher from '../components/LanguageSwitcher';
 import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../lib/api';
+import { translateApiError } from '../i18n/translateError';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -15,6 +17,7 @@ interface RegisterErrors {
 export default function RegisterPage() {
   const { register } = useAuth();
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -30,27 +33,27 @@ export default function RegisterPage() {
     const trimmedEmail = email.trim();
 
     if (!trimmedName) {
-      errors.name = 'Name is required.';
+      errors.name = t('auth.validation.nameRequired');
     } else if (trimmedName.length < 2) {
-      errors.name = 'Name must be at least 2 characters.';
+      errors.name = t('auth.validation.nameMin');
     }
 
     if (!trimmedEmail) {
-      errors.email = 'Email is required.';
+      errors.email = t('auth.validation.emailRequired');
     } else if (!EMAIL_REGEX.test(trimmedEmail)) {
-      errors.email = 'Please enter a valid email address.';
+      errors.email = t('auth.validation.emailInvalid');
     }
 
     if (!password) {
-      errors.password = 'Password is required.';
+      errors.password = t('auth.validation.passwordRequired');
     } else if (password.length < 8) {
-      errors.password = 'Password must be at least 8 characters.';
+      errors.password = t('auth.validation.passwordMin');
     }
 
     if (!confirmPassword) {
-      errors.confirmPassword = 'Please confirm your password.';
+      errors.confirmPassword = t('auth.validation.confirmPasswordRequired');
     } else if (confirmPassword !== password) {
-      errors.confirmPassword = 'Passwords do not match.';
+      errors.confirmPassword = t('auth.validation.passwordsMismatch');
     }
 
     setFieldErrors(errors);
@@ -74,25 +77,25 @@ export default function RegisterPage() {
       });
       navigate('/', { replace: true });
     } catch (err) {
-      if (err instanceof ApiError) {
-        setFormError(err.message);
-      } else {
-        setFormError('Unable to create your account right now. Please try again.');
-      }
+      setFormError(translateApiError(err, t, 'auth.register.genericError'));
     } finally {
       setIsSubmitting(false);
     }
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-12">
-      <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-sm border border-slate-200">
+    <main className="relative min-h-screen flex items-center justify-center bg-slate-50 px-4 py-12">
+      <div className="absolute end-4 top-4">
+        <LanguageSwitcher />
+      </div>
+
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         <div className="text-center">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Create your OpenShelf account
+            {t('auth.register.title')}
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Start cataloging and sharing books with friends
+            {t('auth.register.subtitle')}
           </p>
         </div>
 
@@ -111,12 +114,13 @@ export default function RegisterPage() {
               htmlFor="name"
               className="block text-sm font-medium text-slate-700"
             >
-              Full name
+              {t('auth.register.nameLabel')}
             </label>
             <input
               id="name"
               name="name"
               type="text"
+              dir={name ? 'auto' : undefined}
               autoComplete="name"
               value={name}
               onChange={(e) => {
@@ -125,7 +129,7 @@ export default function RegisterPage() {
                   setFieldErrors((prev) => ({ ...prev, name: undefined }));
                 }
               }}
-              placeholder="Jane Austen"
+              placeholder={t('auth.register.namePlaceholder')}
               className={`mt-1.5 block w-full rounded-lg border px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                 fieldErrors.name
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
@@ -142,12 +146,13 @@ export default function RegisterPage() {
               htmlFor="email"
               className="block text-sm font-medium text-slate-700"
             >
-              Email
+              {t('auth.register.emailLabel')}
             </label>
             <input
               id="email"
               name="email"
               type="email"
+              dir="ltr"
               autoComplete="email"
               value={email}
               onChange={(e) => {
@@ -156,7 +161,7 @@ export default function RegisterPage() {
                   setFieldErrors((prev) => ({ ...prev, email: undefined }));
                 }
               }}
-              placeholder="you@example.com"
+              placeholder={t('auth.register.emailPlaceholder')}
               className={`mt-1.5 block w-full rounded-lg border px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                 fieldErrors.email
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
@@ -173,7 +178,7 @@ export default function RegisterPage() {
               htmlFor="password"
               className="block text-sm font-medium text-slate-700"
             >
-              Password
+              {t('auth.register.passwordLabel')}
             </label>
             <input
               id="password"
@@ -187,7 +192,7 @@ export default function RegisterPage() {
                   setFieldErrors((prev) => ({ ...prev, password: undefined }));
                 }
               }}
-              placeholder="At least 8 characters"
+              placeholder={t('auth.register.passwordPlaceholder')}
               className={`mt-1.5 block w-full rounded-lg border px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                 fieldErrors.password
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
@@ -195,7 +200,9 @@ export default function RegisterPage() {
               }`}
             />
             {fieldErrors.password && (
-              <p className="mt-1 text-xs text-red-600">{fieldErrors.password}</p>
+              <p className="mt-1 text-xs text-red-600">
+                {fieldErrors.password}
+              </p>
             )}
           </div>
 
@@ -204,7 +211,7 @@ export default function RegisterPage() {
               htmlFor="confirmPassword"
               className="block text-sm font-medium text-slate-700"
             >
-              Confirm password
+              {t('auth.register.confirmPasswordLabel')}
             </label>
             <input
               id="confirmPassword"
@@ -221,7 +228,7 @@ export default function RegisterPage() {
                   }));
                 }
               }}
-              placeholder="Re-enter your password"
+              placeholder={t('auth.register.confirmPasswordPlaceholder')}
               className={`mt-1.5 block w-full rounded-lg border px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
                 fieldErrors.confirmPassword
                   ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
@@ -240,17 +247,19 @@ export default function RegisterPage() {
             disabled={isSubmitting}
             className="mt-2 w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isSubmitting ? 'Creating account...' : 'Create account'}
+            {isSubmitting
+              ? t('auth.register.submitting')
+              : t('auth.register.submit')}
           </button>
         </form>
 
         <p className="mt-6 text-center text-sm text-slate-600">
-          Already have an account?{' '}
+          {t('auth.register.hasAccount')}{' '}
           <Link
             to="/login"
             className="font-semibold text-indigo-600 hover:text-indigo-500"
           >
-            Sign in
+            {t('auth.register.signIn')}
           </Link>
         </p>
       </div>
