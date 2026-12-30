@@ -5,6 +5,9 @@ import StatusBadge from './StatusBadge';
 interface BookCardProps {
   book: Book;
   onDelete?: (bookId: string) => Promise<void>;
+  deleteLabel?: string;
+  deleteConfirmText?: string;
+  deleteDisabledReason?: string;
   badge?: ReactNode;
   secondaryBadge?: ReactNode;
   footer?: ReactNode;
@@ -13,6 +16,9 @@ interface BookCardProps {
 export default function BookCard({
   book,
   onDelete,
+  deleteLabel = 'Remove from shelf',
+  deleteConfirmText = 'Remove book?',
+  deleteDisabledReason,
   badge,
   secondaryBadge,
   footer,
@@ -31,6 +37,8 @@ export default function BookCard({
       setConfirmingDelete(false);
     }
   }
+
+  const showDeleteSection = Boolean(onDelete || deleteDisabledReason);
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:shadow-md">
@@ -59,14 +67,14 @@ export default function BookCard({
         )}
 
         {secondaryBadge && (
-          <div className="absolute left-3 top-3 max-w-[60%]">
+          <div className="absolute left-3 top-3 max-w-[55%]">
             <div className="rounded-full bg-white/95 p-0.5 shadow-sm backdrop-blur">
               {secondaryBadge}
             </div>
           </div>
         )}
 
-        <div className="absolute right-3 top-3">
+        <div className="absolute right-3 top-3 max-w-[65%]">
           <div className="rounded-full bg-white/95 p-0.5 shadow-sm backdrop-blur">
             {badge ?? <StatusBadge status={book.status} />}
           </div>
@@ -104,23 +112,32 @@ export default function BookCard({
           </p>
         )}
 
-        {(footer || onDelete) && (
+        {(footer || showDeleteSection) && (
           <div className="mt-auto space-y-3 pt-4">
             {footer}
 
-            {onDelete && (
+            {showDeleteSection && (
               <>
-                {confirmingDelete ? (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2">
-                    <span className="text-xs font-medium text-red-700">
-                      Remove book?
+                {deleteDisabledReason ? (
+                  <div className="border-t border-slate-100 pt-3 text-right">
+                    <span
+                      className="text-xs text-slate-400"
+                      title={deleteDisabledReason}
+                    >
+                      {deleteDisabledReason}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                  </div>
+                ) : confirmingDelete ? (
+                  <div className="flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5">
+                    <span className="text-xs font-medium text-red-700">
+                      {deleteConfirmText}
+                    </span>
+                    <div className="flex items-center justify-end gap-1.5">
                       <button
                         type="button"
                         disabled={isDeleting}
                         onClick={() => setConfirmingDelete(false)}
-                        className="rounded-md bg-white px-2 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                        className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -128,7 +145,7 @@ export default function BookCard({
                         type="button"
                         disabled={isDeleting}
                         onClick={handleConfirmDelete}
-                        className="rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                        className="rounded-md bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
                       >
                         {isDeleting ? 'Removing...' : 'Remove'}
                       </button>
@@ -141,7 +158,7 @@ export default function BookCard({
                       onClick={() => setConfirmingDelete(true)}
                       className="text-xs font-medium text-slate-400 transition hover:text-red-600"
                     >
-                      Remove from shelf
+                      {deleteLabel}
                     </button>
                   </div>
                 )}

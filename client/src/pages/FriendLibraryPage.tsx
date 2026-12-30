@@ -5,12 +5,20 @@ import Navbar from '../components/Navbar';
 import { ApiError, borrowsApi, friendsApi } from '../lib/api';
 import type { User } from '../types/auth';
 import type { Book, BookStatus } from '../types/book';
+import { groupBooks, type BookGroup } from '../utils/groupBooks';
 
-const UNAVAILABLE_LABEL: Record<Exclude<BookStatus, 'AVAILABLE'>, string> = {
-  REQUESTED: 'Requested',
-  BORROWED: 'Currently Borrowed',
-  RETURN_PENDING: 'Return Pending',
-};
+function getUnavailableLabel(group: BookGroup): string {
+  if (group.requestedCopies.length > 0 && group.borrowedCopies.length === 0) {
+    return 'Requested';
+  }
+  if (group.borrowedCopies.length > 0 && group.requestedCopies.length === 0) {
+    return 'Currently Borrowed';
+  }
+  if (group.returnPendingCopies.length > 0) {
+    return 'Return Pending';
+  }
+  return 'Currently Unavailable';
+}
 
 export default function FriendLibraryPage() {
   const { friendId } = useParams<{ friendId: string }>();
@@ -21,7 +29,7 @@ export default function FriendLibraryPage() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-  const [requestingIds, setRequestingIds] = useState<Set<string>>(
+  const [requestingKeys, setRequestingKeys] = useState<Set<string>>(
     () => new Set()
   );
   const [searchQuery, setSearchQuery] = useState('');
@@ -55,24 +63,27 @@ export default function FriendLibraryPage() {
     void loadLibrary();
   }, [loadLibrary]);
 
-  async function handleRequestBorrow(book: Book) {
+  async function handleRequestBorrowGroup(group: BookGroup) {
+    const availableCopy = group.availableCopies[0];
+    if (!availableCopy) return;
+
     setActionError(null);
     setActionSuccess(null);
-    setRequestingIds((prev) => {
+    setRequestingKeys((prev) => {
       const next = new Set(prev);
-      next.add(book.id);
+      next.add(group.key);
       return next;
     });
 
     try {
-      await borrowsApi.requestBorrow(book.id);
+      await borrowsApi.requestBorrow(availableCopy.id);
       setBooks((prev) =>
         prev.map((item) =>
-          item.id === book.id ? { ...item, status: 'REQUESTED' } : item
+          item.id === availableCopy.id ? { ...item, status: 'REQUESTED' } : item
         )
       );
       setActionSuccess(
-        `Borrow request sent for "${book.title}". Track it in Loans & Requests.`
+        `Borrow request sent for "${group.representative.title}". Track it in Loans & Requests.`
       );
     } catch (err) {
       if (err instanceof ApiError) {
@@ -81,17 +92,25 @@ export default function FriendLibraryPage() {
         setActionError('Could not send borrow request. Please try again.');
       }
     } finally {
-      setRequestingIds((prev) => {
+      setRequestingKeys((prev) => {
         const next = new Set(prev);
-        next.delete(book.id);
+        next.delete(group.key);
         return next;
       });
     }
   }
 
-  const filteredBooks = useMemo(() => {
+  const fullGroupByKey = useMemo(() => {
+    const map = new Map<string, BookGroup>();
+    for (const group of groupBooks(books)) {
+      map.set(group.key, group);
+    }
+    return map;
+  }, [books]);
+
+  const filteredGroups = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return books.filter((book) => {
+    const matchingCopies = books.filter((book) => {
       const matchesStatus =
         statusFilter === 'ALL' || book.status === statusFilter;
       if (!matchesStatus) return false;
@@ -103,6 +122,7 @@ export default function FriendLibraryPage() {
         (book.isbn?.toLowerCase().includes(query) ?? false)
       );
     });
+    return groupBooks(matchingCopies);
   }, [books, searchQuery, statusFilter]);
 
   return (
@@ -171,6 +191,9 @@ export default function FriendLibraryPage() {
                 <p className="mt-1 text-sm text-slate-600">
                   {friend?.email} &middot; {books.length}{' '}
                   {books.length === 1 ? 'book' : 'books'}
+                  {fullGroupByKey.size !== books.length
+                    ? ` (${fullGroupByKey.size} unique ${fullGroupByKey.size === 1 ? 'title' : 'titles'})`
+                    : ''}
                 </p>
               </div>
             </div>
@@ -195,7 +218,7 @@ export default function FriendLibraryPage() {
               <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
                 <span>{actionSuccess}</span>
                 <Link
-                  to="/loans"
+                  to="/loans?tab=borrowed"
                   className="text-xs font-semibold underline hover:text-emerald-900"
                 >
                   View Loans &amp; Requests &rarr;
@@ -233,7 +256,7 @@ export default function FriendLibraryPage() {
               </div>
             )}
 
-            {/* Books Grid */}
+            {/* Grouped Books Grid */}
             <div className="mt-8">
               {books.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
@@ -244,7 +267,7 @@ export default function FriendLibraryPage() {
                     Check back later once they start cataloging their shelf.
                   </p>
                 </div>
-              ) : filteredBooks.length === 0 ? (
+              ) : filteredGroups.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center">
                   <p className="text-sm font-medium text-slate-700">
                     No books match your search or filter.
@@ -262,18 +285,46 @@ export default function FriendLibraryPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {filteredBooks.map((book) => {
-                    const isRequesting = requestingIds.has(book.id);
+                  {filteredGroups.map((group) => {
+                    const fullGroup = fullGroupByKey.get(group.key) ?? group;
+                    const isMultiCopy = fullGroup.totalCopies > 1;
+                    const availCount = fullGroup.availableCopies.length;
+                    const isRequesting = requestingKeys.has(group.key);
+
+                    const secondaryBadge = isMultiCopy ? (
+                      <span className="inline-flex items-center rounded-full bg-slate-900/90 px-2.5 py-0.5 text-xs font-semibold text-white">
+                        {fullGroup.totalCopies} copies
+                      </span>
+                    ) : undefined;
+
+                    const topBadge = isMultiCopy ? (
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${
+                          availCount > 0
+                            ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                            : fullGroup.requestedCopies.length > 0
+                              ? 'bg-amber-50 text-amber-700 ring-amber-600/20'
+                              : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                        }`}
+                      >
+                        {availCount}/{fullGroup.totalCopies} available
+                      </span>
+                    ) : undefined;
+
                     return (
                       <BookCard
-                        key={book.id}
-                        book={book}
+                        key={group.key}
+                        book={group.representative}
+                        secondaryBadge={secondaryBadge}
+                        badge={topBadge}
                         footer={
-                          book.status === 'AVAILABLE' ? (
+                          availCount > 0 ? (
                             <button
                               type="button"
                               disabled={isRequesting}
-                              onClick={() => void handleRequestBorrow(book)}
+                              onClick={() =>
+                                void handleRequestBorrowGroup(fullGroup)
+                              }
                               className="w-full rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
                             >
                               {isRequesting
@@ -286,7 +337,7 @@ export default function FriendLibraryPage() {
                               disabled
                               className="w-full cursor-not-allowed rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-500"
                             >
-                              {UNAVAILABLE_LABEL[book.status]}
+                              {getUnavailableLabel(fullGroup)}
                             </button>
                           )
                         }

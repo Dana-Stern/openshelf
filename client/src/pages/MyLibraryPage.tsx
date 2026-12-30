@@ -6,6 +6,7 @@ import Navbar from '../components/Navbar';
 import { ApiError, booksApi, borrowsApi } from '../lib/api';
 import type { Book } from '../types/book';
 import type { BorrowRequestItem } from '../types/borrow';
+import { groupBooks, type BookGroup } from '../utils/groupBooks';
 
 type QuickFilter = 'ALL' | 'AVAILABLE' | 'LENT_OUT';
 
@@ -21,6 +22,9 @@ export default function MyLibraryPage() {
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [returningIds, setReturningIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(
     () => new Set()
   );
   const [searchQuery, setSearchQuery] = useState('');
@@ -53,7 +57,7 @@ export default function MyLibraryPage() {
     void loadLibrary();
   }, [loadLibrary]);
 
-  async function handleDeleteBook(bookId: string) {
+  async function handleDeleteBookCopy(bookId: string) {
     setError(null);
     try {
       await booksApi.delete(bookId);
@@ -69,6 +73,15 @@ export default function MyLibraryPage() {
 
   function handleBookAdded(newBook: Book) {
     setBooks((prev) => [newBook, ...prev]);
+  }
+
+  function toggleGroupDetails(groupKey: string) {
+    setExpandedGroupKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
   }
 
   async function handleBorrowerMarkReturned(loan: BorrowRequestItem) {
@@ -152,9 +165,20 @@ export default function MyLibraryPage() {
     return { all: books.length, available, lentOut, requested };
   }, [books]);
 
-  const filteredBooks = useMemo(() => {
+  // Full groups across all owned copies (used to display accurate total copy ratios in filtered views)
+  const fullGroupByKey = useMemo(() => {
+    const map = new Map<string, BookGroup>();
+    for (const group of groupBooks(books)) {
+      map.set(group.key, group);
+    }
+    return map;
+  }, [books]);
+
+  // Filter underlying copies first, then group so a book with 1 available + 1 lent copy
+  // appears accurately under All, Available, and Lent Out
+  const filteredGroups = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return books.filter((book) => {
+    const matchingCopies = books.filter((book) => {
       if (quickFilter === 'AVAILABLE' && book.status !== 'AVAILABLE') {
         return false;
       }
@@ -169,7 +193,10 @@ export default function MyLibraryPage() {
         (book.isbn?.toLowerCase().includes(query) ?? false)
       );
     });
+    return groupBooks(matchingCopies);
   }, [books, searchQuery, quickFilter]);
+
+  const uniqueTitleCount = fullGroupByKey.size;
 
   const filterOptions: Array<{ id: QuickFilter; label: string; count: number }> = [
     { id: 'ALL', label: 'All', count: counts.all },
@@ -191,7 +218,11 @@ export default function MyLibraryPage() {
             <p className="mt-1 text-sm text-slate-600">
               {isLoading
                 ? 'Loading your shelf...'
-                : `${books.length} ${books.length === 1 ? 'book' : 'books'} owned${
+                : `${books.length} ${books.length === 1 ? 'copy' : 'copies'}${
+                    uniqueTitleCount !== books.length
+                      ? ` (${uniqueTitleCount} unique ${uniqueTitleCount === 1 ? 'title' : 'titles'})`
+                      : ''
+                  } owned${
                     currentlyBorrowed.length > 0
                       ? ` · ${currentlyBorrowed.length} borrowed from friends`
                       : ''
@@ -228,18 +259,20 @@ export default function MyLibraryPage() {
               {counts.requested > 0 && (
                 <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
                   {counts.requested}{' '}
-                  {counts.requested === 1 ? 'book' : 'books'} requested
+                  {counts.requested === 1 ? 'copy' : 'copies'} requested
                 </span>
               )}
               {counts.lentOut > 0 && (
                 <span className="inline-flex items-center rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
-                  {counts.lentOut} {counts.lentOut === 1 ? 'book' : 'books'}{' '}
+                  {counts.lentOut} {counts.lentOut === 1 ? 'copy' : 'copies'}{' '}
                   lent out
                 </span>
               )}
             </div>
             <Link
-              to={counts.requested > 0 ? '/loans?tab=incoming' : '/loans?tab=lent'}
+              to={
+                counts.requested > 0 ? '/loans?tab=incoming' : '/loans?tab=lent'
+              }
               className="text-xs font-semibold text-indigo-700 hover:text-indigo-600"
             >
               Manage in Loans &amp; Requests &rarr;
@@ -332,7 +365,7 @@ export default function MyLibraryPage() {
             </div>
           )}
 
-          {/* Books Grid */}
+          {/* Grouped Books Grid */}
           <div className="mt-6">
             {isLoading ? (
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -382,7 +415,7 @@ export default function MyLibraryPage() {
                   Add your first book
                 </button>
               </div>
-            ) : filteredBooks.length === 0 ? (
+            ) : filteredGroups.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center">
                 <p className="text-sm font-medium text-slate-700">
                   {quickFilter === 'LENT_OUT' && !searchQuery.trim()
@@ -404,47 +437,168 @@ export default function MyLibraryPage() {
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {filteredBooks.map((book) => {
-                  const activeLoan = activeLoanByBookId.get(book.id);
-                  const pendingReq = pendingRequestByBookId.get(book.id);
+                {filteredGroups.map((group) => {
+                  const fullGroup = fullGroupByKey.get(group.key) ?? group;
+                  const isMultiCopy = fullGroup.totalCopies > 1;
+                  const isExpanded = expandedGroupKeys.has(group.key);
+
+                  // Active loans & pending requests among the visible copies in this group
+                  const activeLoans = group.borrowedCopies
+                    .map((copy) => activeLoanByBookId.get(copy.id))
+                    .filter((item): item is BorrowRequestItem => Boolean(item));
+
+                  const pendingRequests = group.requestedCopies
+                    .map((copy) => pendingRequestByBookId.get(copy.id))
+                    .filter((item): item is BorrowRequestItem => Boolean(item));
+
+                  // Pick a deletable AVAILABLE copy from the currently visible group
+                  const deletableCopy =
+                    quickFilter === 'LENT_OUT'
+                      ? undefined
+                      : group.availableCopies[0];
+
+                  const remainingCopiesAfterDelete = fullGroup.totalCopies - 1;
+                  const deleteDisabledReason = !deletableCopy
+                    ? quickFilter === 'LENT_OUT'
+                      ? 'Lent-out copies cannot be removed until returned'
+                      : isMultiCopy
+                        ? 'All copies are lent out or requested'
+                        : 'Cannot remove while lent out or requested'
+                    : undefined;
+
+                  // Cover top-left badge when user owns multiple copies
+                  const secondaryBadge = isMultiCopy ? (
+                    <span className="inline-flex items-center rounded-full bg-slate-900/90 px-2.5 py-0.5 text-xs font-semibold text-white">
+                      {fullGroup.totalCopies} copies
+                    </span>
+                  ) : undefined;
+
+                  // Cover top-right badge
+                  let topBadge: React.ReactNode = undefined;
+                  if (quickFilter === 'LENT_OUT') {
+                    if (activeLoans.length === 1) {
+                      topBadge = (
+                        <span className="inline-flex max-w-[170px] items-center truncate rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                          Lent to {activeLoans[0].borrower.name}
+                        </span>
+                      );
+                    } else if (group.borrowedCopies.length > 1) {
+                      topBadge = (
+                        <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                          {group.borrowedCopies.length} lent out
+                        </span>
+                      );
+                    }
+                  } else if (isMultiCopy) {
+                    const availCount = fullGroup.availableCopies.length;
+                    const pillClasses =
+                      availCount > 0
+                        ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                        : fullGroup.requestedCopies.length > 0
+                          ? 'bg-amber-50 text-amber-700 ring-amber-600/20'
+                          : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
+                    topBadge = (
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${pillClasses}`}
+                      >
+                        {availCount}/{fullGroup.totalCopies} Available
+                      </span>
+                    );
+                  } else if (
+                    group.representative.status === 'BORROWED' &&
+                    activeLoans[0]
+                  ) {
+                    topBadge = (
+                      <span className="inline-flex max-w-[170px] items-center truncate rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                        Lent to {activeLoans[0].borrower.name}
+                      </span>
+                    );
+                  }
+
+                  const hasStatusDetails =
+                    activeLoans.length > 0 || pendingRequests.length > 0;
+                  const showExpandToggle =
+                    activeLoans.length + pendingRequests.length > 2;
+                  const visibleLoans =
+                    showExpandToggle && !isExpanded
+                      ? activeLoans.slice(0, 2)
+                      : activeLoans;
+                  const visibleRequests =
+                    showExpandToggle && !isExpanded
+                      ? pendingRequests.slice(
+                          0,
+                          Math.max(0, 2 - visibleLoans.length)
+                        )
+                      : pendingRequests;
 
                   return (
                     <BookCard
-                      key={book.id}
-                      book={book}
-                      onDelete={handleDeleteBook}
-                      badge={
-                        book.status === 'BORROWED' && activeLoan ? (
-                          <span className="inline-flex max-w-[170px] items-center truncate rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
-                            Lent to {activeLoan.borrower.name}
-                          </span>
-                        ) : undefined
+                      key={group.key}
+                      book={group.representative}
+                      secondaryBadge={secondaryBadge}
+                      badge={topBadge}
+                      onDelete={
+                        deletableCopy
+                          ? () => handleDeleteBookCopy(deletableCopy.id)
+                          : undefined
                       }
+                      deleteLabel={
+                        isMultiCopy ? 'Remove 1 copy' : 'Remove from shelf'
+                      }
+                      deleteConfirmText={
+                        isMultiCopy
+                          ? `Remove 1 available copy? (${remainingCopiesAfterDelete} ${
+                              remainingCopiesAfterDelete === 1
+                                ? 'copy'
+                                : 'copies'
+                            } will remain)`
+                          : 'Remove this book from your shelf?'
+                      }
+                      deleteDisabledReason={deleteDisabledReason}
                       footer={
-                        book.status === 'REQUESTED' ? (
-                          <Link
-                            to="/loans?tab=incoming"
-                            className="block rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
-                          >
-                            {pendingReq
-                              ? `Requested by ${pendingReq.borrower.name} →`
-                              : 'Borrow request pending →'}
-                          </Link>
-                        ) : book.status === 'BORROWED' ? (
-                          <Link
-                            to="/loans?tab=lent"
-                            className={`block rounded-lg border px-3 py-2 text-center text-xs font-semibold transition ${
-                              activeLoan?.status === 'RETURN_PENDING'
-                                ? 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
-                                : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
-                            }`}
-                          >
-                            {activeLoan?.status === 'RETURN_PENDING'
-                              ? `Confirm return from ${activeLoan.borrower.name} →`
-                              : activeLoan
-                                ? `Lent to ${activeLoan.borrower.name} →`
-                                : 'Currently lent out →'}
-                          </Link>
+                        hasStatusDetails ? (
+                          <div className="space-y-1.5">
+                            {visibleLoans.map((loan) => (
+                              <Link
+                                key={loan.id}
+                                to="/loans?tab=lent"
+                                className={`block truncate rounded-lg border px-3 py-1.5 text-center text-xs font-semibold transition ${
+                                  loan.status === 'RETURN_PENDING'
+                                    ? 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                                    : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                                }`}
+                              >
+                                {loan.status === 'RETURN_PENDING'
+                                  ? `Confirm return from ${loan.borrower.name} →`
+                                  : `Lent to ${loan.borrower.name} →`}
+                              </Link>
+                            ))}
+
+                            {visibleRequests.map((req) => (
+                              <Link
+                                key={req.id}
+                                to="/loans?tab=incoming"
+                                className="block truncate rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-center text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
+                              >
+                                Requested by {req.borrower.name} &rarr;
+                              </Link>
+                            ))}
+
+                            {showExpandToggle && (
+                              <button
+                                type="button"
+                                onClick={() => toggleGroupDetails(group.key)}
+                                className="w-full pt-0.5 text-center text-[11px] font-semibold text-indigo-600 hover:text-indigo-500"
+                              >
+                                {isExpanded
+                                  ? 'Show fewer copies'
+                                  : `Show all ${
+                                      activeLoans.length +
+                                      pendingRequests.length
+                                    } active loans & requests`}
+                              </button>
+                            )}
+                          </div>
                         ) : undefined
                       }
                     />
